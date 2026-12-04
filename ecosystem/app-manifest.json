@@ -1,0 +1,39 @@
+{
+  "appId": "oxwald.ibook",
+  "tier": "APP_TIER_ECOSYSTEM",
+  "name": "OxwaldIBook",
+  "description": "Читалка интерактивных книг Oxwald",
+  "accentHex": "#FB7185",
+  "iconUrl": "https://raw.githubusercontent.com/DesCaldnd/OxwaldIBook/main/assets/branding/oxibook-icon.png",
+  "platforms": ["DEVICE_PLATFORM_ANDROID"],
+  "androidPackage": "ru.oxwald.oxwaldibook",
+  "uriScheme": "oxwald-ibook",
+  "fileHandlers": [
+    {
+      "extensions": [".oxibook", ".epub", ".fb2"],
+      "mimeTypes": [
+        "application/vnd.oxwald.oxibook",
+        "application/epub+zip",
+        "application/x-fictionbook+xml",
+        "application/fb2+xml"
+      ],
+      "actionId": "ibook.import_book",
+      "label": "Открыть в OxwaldIBook"
+    }
+  ],
+  "supportedActions": [
+    {
+      "actionId": "ibook.import_book",
+      "title": "Открыть книгу",
+      "description": "Импортирует поддерживаемую книгу из Android content URI с разрешением на чтение.",
+      "payloadSchemaJson": "{\"type\":\"object\",\"required\":[\"uri\"],\"properties\":{\"uri\":{\"type\":\"string\",\"pattern\":\"^content://\"}}}"
+    }
+  ],
+  "pulseViewSpec": {
+    "primaryMetrics": [
+      { "metricKey": "ibook.reading_sec", "title": "Время чтения", "unit": "с", "chartType": "line" },
+      { "metricKey": "ibook.pages_read", "title": "Прочитано сцен", "unit": "сцен", "chartType": "bar" },
+      { "metricKey": "ibook.books_finished", "title": "Завершено книг", "unit": "книг", "chartType": "bar" }
+    ]
+  }
+}

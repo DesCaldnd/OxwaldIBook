@@ -14,12 +14,12 @@ Read [the v1 format and examples](references/format.md) before writing source. P
 5. Save UTF-8 source together and run the included CLI. Review the exact scene, variable values, and path in any counterexample. Fix softlocks through ordinary story choices, including from every supported editable combination. If the checker runs out of budget, reduce the state space or fragmentation and rerun it. Review any unreachable scene notices for misleading conditions or unused content.
 6. Pack to a new file, inspect it with the CLI, and hand over the .oxibook and source with a concise summary of routes actually reviewed. If the reader app is available, import it once, play a route, and check a fork from a decision and a save round trip. State which checks ran. The CLI proves reachability and format compatibility. Route review is needed for the writing checks in step 3.
 
-The self-contained CLI is in `scripts/oxibook_engine`. It uses the same runtime and validator as the reader. With Dart SDK 3.8+ installed, run `dart pub get` in that directory once, then use absolute paths for the manuscript and output.
+The CLI validates the v1 source and simulates reachable reader states. Run it with Python 3.10+ and use absolute paths for the script, manuscript, and output. It requires only the Python standard library.
 
 ```text
-dart run bin/oxibook.dart validate <source-folder>
-dart run bin/oxibook.dart pack <source-folder> <new-output.oxibook>
-dart run bin/oxibook.dart inspect <output.oxibook>
+python -B <skill-folder>/scripts/oxibook.py validate <source-folder>
+python -B <skill-folder>/scripts/oxibook.py pack <source-folder> <new-output.oxibook>
+python -B <skill-folder>/scripts/oxibook.py inspect <output.oxibook>
 ```
 
 Exit code 2 means invalid schema, story, or book. Code 3 means a file could not be accessed. Code 4 means the validation budget was exhausted.

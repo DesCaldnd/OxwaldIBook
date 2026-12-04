@@ -11,11 +11,59 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  archive: ^4.7.1
+  crypto: ^3.0.7
+  cryptography: ^2.7.0
+  fixnum: ^1.1.1
+  flutter_secure_storage: ^9.2.4
+  grpc: ^4.0.1
+  html: ^0.15.6
+  http: ^1.2.2
   oxibook_engine:
-    path: skills/author-oxibook/scripts/oxibook_engine
+    path: packages/oxibook_engine
+  oxwald_auth:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_auth
+  oxwald_design:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldDesign.git
+      ref: d7f787b7ac55889a5b7c959cb7e1b1cb976a31fc
+  oxwald_intents:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_intents
+  oxwald_proto:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_proto
+  oxwald_pulse:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_pulse
+  oxwald_vault:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_vault
+  path_provider: ^2.1.5
+  passkeys: 2.24.2
+  qr_flutter: ^4.1.0
+  xml: ^6.6.1
+
+# SDK packages refer to the sibling Protobuf package by relative path.
+dependency_overrides:
+  oxwald_proto:
+    git:
+      url: https://github.com/DesCaldnd/OxwaldApi.git
+      ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
+      path: dart/oxwald_proto
 
 dev_dependencies:
-  archive: ^4.7.1
   flutter_test:
     sdk: flutter
 

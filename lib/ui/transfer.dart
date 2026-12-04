@@ -2,13 +2,13 @@ part of 'app.dart';
 
 extension _Transfer on _ShellState {
   Future<void> _pickImport() async {
-    if (_busy) return;
+    if (_busy || _drainingExternalOpens) return;
     _refresh(() => _busy = true);
     try {
       final file = await ReaderPlatform.openFile();
       if (file == null || !mounted) return;
       final library = _store.importLibrary(_books);
-      var preview = await compute(previewArchive, (file.bytes, library));
+      var preview = await compute(previewReaderFile, (file, library));
       if (!mounted) return;
       final existing = _books
           .where((book) => bookKey(book) == bookKey(preview.book))
@@ -56,7 +56,10 @@ extension _Transfer on _ShellState {
         );
       }
     } finally {
-      if (mounted) _refresh(() => _busy = false);
+      if (mounted) {
+        _refresh(() => _busy = false);
+        _resumeExternalOpens();
+      }
     }
   }
 
@@ -102,7 +105,7 @@ extension _Transfer on _ShellState {
     Future<bool> Function() save, {
     String message = 'Файл сохранён',
   }) async {
-    if (_busy) return;
+    if (_busy || _drainingExternalOpens) return;
     _refresh(() => _busy = true);
     try {
       final saved = await save();
@@ -110,7 +113,10 @@ extension _Transfer on _ShellState {
     } catch (error) {
       if (mounted) _message('Не удалось сохранить файл');
     } finally {
-      if (mounted) _refresh(() => _busy = false);
+      if (mounted) {
+        _refresh(() => _busy = false);
+        _resumeExternalOpens();
+      }
     }
   }
 }

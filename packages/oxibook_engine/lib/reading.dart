@@ -213,6 +213,25 @@ final class ReadingRun {
     return _fork(event, name, anchor, true);
   }
 
+  /// Keeps a complete divergent history while giving it an id that both
+  /// replicas can independently derive from the same head.
+  ReadingRun replicaFork(String id, String splitEvent) {
+    if (id == this.id || !events.containsKey(splitEvent)) {
+      throw StateError('Некорректная точка слияния прохождений');
+    }
+    return ReadingRun._(
+      book: book,
+      id: _id(id),
+      name: name,
+      head: head,
+      anchor: anchor,
+      parentRunId: this.id,
+      splitEventId: splitEvent,
+      isBookmark: isBookmark,
+      checkpoints: checkpoints,
+    );
+  }
+
   ReadingRun openCheckpoint(Bookmark checkpoint, String name) {
     if (!checkpoints.contains(checkpoint))
       throw StateError('Закладка отсутствует');

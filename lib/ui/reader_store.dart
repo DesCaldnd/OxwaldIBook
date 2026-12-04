@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../domain/oxibook.dart';
@@ -79,11 +80,19 @@ typedef ReaderSnapshot = ({
   List<ReadingRun> runs,
   Map<String, ReadingAnchor> positions,
   Map<String, dynamic> settings,
+  Set<String> externalImports,
   String? active,
   bool legacy,
 });
 
 class ReaderStore {
+  ReaderStore({String? userId})
+    : _account = userId == null
+          ? null
+          : sha256.convert(utf8.encode(userId)).toString();
+
+  final String? _account;
+  String? _scope;
   final _books = <BookKey, String>{};
   final _runs = <String, (ReadingRun, String)>{};
   late Book _fallbackDemo;
@@ -96,7 +105,19 @@ class ReaderStore {
   ];
 
   Future<ReaderSnapshot> load(Uint8List demo, Uint8List fallbackDemo) async {
-    final raw = await ReaderPlatform.loadState();
+    final account = _account;
+    if (account != null && !await ReaderPlatform.claimReaderAccount(account)) {
+      _scope = 'account-$account-';
+    }
+    final scope = _scope;
+    final scoped = scope == null
+        ? null
+        : await ReaderPlatform.loadReaderFile('${scope}state');
+    final raw = scope == null
+        ? await ReaderPlatform.loadState()
+        : scoped == null
+        ? null
+        : utf8.decode(scoped);
     final json = raw == null
         ? null
         : raw.length < 64 * 1024
@@ -115,12 +136,14 @@ class ReaderStore {
       } else {
         final key = entry['key'] as String;
         final book = (entry['book'] as String, entry['revision'] as String);
+        _checkScope(key);
         books.add(await _readObject(key));
         bookKeys[book] = key;
       }
     }
     for (final entry in (json?['runs'] as List? ?? const [])) {
       final slot = entry as Map<String, dynamic>;
+      if (version == 2) _checkScope(slot['key'] as String);
       final bytes = version == 1
           ? slot['data'] as String
           : await _readObject(slot['key'] as String);
@@ -147,6 +170,11 @@ class ReaderStore {
       runs: loaded.runs,
       positions: loaded.positions,
       settings: json?['settings'] as Map<String, dynamic>? ?? {},
+      externalImports: (json?['externalImports'] as List? ?? const [])
+          .whereType<String>()
+          .where((id) => id.length == 36)
+          .take(128)
+          .toSet(),
       active: json?['active'] as String?,
       legacy: version == 1,
     );
@@ -155,6 +183,26 @@ class ReaderStore {
   static Future<Uint8List> _readObject(String key) async =>
       await ReaderPlatform.loadReaderFile(key) ??
       (throw const FormatException('Файл библиотеки не найден'));
+
+  String get _vaultStateKey => '${_scope ?? ''}vault-local-v1';
+
+  Future<Map<String, dynamic>?> loadVaultState() async {
+    final bytes = await ReaderPlatform.loadReaderFile(_vaultStateKey);
+    return bytes == null ? null : _decodeManifest(utf8.decode(bytes));
+  }
+
+  Future<void> saveVaultState(Map<String, Object?> state) =>
+      ReaderPlatform.saveReaderFile(
+        _vaultStateKey,
+        Uint8List.fromList(utf8.encode(jsonEncode(state))),
+      );
+
+  void _checkScope(String key) {
+    final scope = _scope;
+    if (scope == null ? key.startsWith('account-') : !key.startsWith(scope)) {
+      throw const FormatException('У сохранения другой владелец');
+    }
+  }
 
   Future<void> save(ReaderSnapshot snapshot) async {
     final nextBooks = <BookKey, String>{};
@@ -166,7 +214,7 @@ class ReaderStore {
       final id = bookKey(book);
       var key = _books[id];
       if (key == null) {
-        key = 'book-${_generation++}';
+        key = '${_scope ?? ''}book-${_generation++}';
         await ReaderPlatform.saveReaderFile(
           key,
           await compute(BookCodec.writeBook, book),
@@ -182,7 +230,7 @@ class ReaderStore {
       if (existing != null && identical(existing.$1, run)) {
         key = existing.$2;
       } else {
-        key = 'run-${run.id}-${_generation++}';
+        key = '${_scope ?? ''}run-${run.id}-${_generation++}';
         await ReaderPlatform.saveReaderFile(
           key,
           await compute(BookCodec.writeSave, run),
@@ -200,15 +248,24 @@ class ReaderStore {
     }
     // Commit the manifest last. A failure before this point leaves the last
     // complete generation (including matching history and anchor) readable.
-    await ReaderPlatform.saveState(
-      jsonEncode({
-        'version': 2,
-        'settings': snapshot.settings,
-        'active': snapshot.active,
-        'books': books,
-        'runs': slots,
-      }),
-    );
+    final json = jsonEncode({
+      'version': 2,
+      'settings': snapshot.settings,
+      if (snapshot.externalImports.isNotEmpty)
+        'externalImports': snapshot.externalImports.toList(),
+      'active': snapshot.active,
+      'books': books,
+      'runs': slots,
+    });
+    final scope = _scope;
+    if (scope == null) {
+      await ReaderPlatform.saveState(json);
+    } else {
+      await ReaderPlatform.saveReaderFile(
+        '${scope}state',
+        Uint8List.fromList(utf8.encode(json)),
+      );
+    }
     _books
       ..clear()
       ..addAll(nextBooks);
@@ -219,9 +276,11 @@ class ReaderStore {
       // Cleanup has no bearing on the committed snapshot.
       try {
         await ReaderPlatform.cleanupReaderFiles([
+          if (scope != null) '${scope}state',
+          _vaultStateKey,
           ...nextBooks.values,
           ...nextRuns.values.map((entry) => entry.$2),
-        ]);
+        ], scope: scope);
       } on Exception {
         // The next generation can reclaim stale files.
       }
@@ -231,9 +290,6 @@ class ReaderStore {
 
 Map<String, dynamic> _decodeManifest(String source) =>
     jsonDecode(source) as Map<String, dynamic>;
-
-ImportPreview previewArchive((Uint8List, List<Book>) source) =>
-    BookCodec.preview(source.$1, library: source.$2);
 
 Uint8List packArchive((Book, List<ReadingRun>) source) =>
     BookCodec.writePack(source.$1, source.$2);

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -64,7 +65,12 @@ void main() {
     final archive = ZipDecoder().decodeBytes(release, verify: true);
     expect(archive.files.map((entry) => entry.name).toSet(), expected);
     for (final entry in archive.files) {
-      expect(entry.content, File('skills/${entry.name}').readAsBytesSync());
+      final sourceFile = File('skills/${entry.name}');
+      final sourceBytes =
+          entry.name.endsWith('.md') || entry.name.endsWith('.py')
+          ? utf8.encode(sourceFile.readAsStringSync().replaceAll('\r\n', '\n'))
+          : sourceFile.readAsBytesSync();
+      expect(entry.content, sourceBytes);
     }
 
     messenger.setMockMethodCallHandler(channel, (call) async {
