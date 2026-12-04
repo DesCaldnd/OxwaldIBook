@@ -1,0 +1,10 @@
+name: oxibook_engine
+description: Shared OxwaldIBook reader runtime and authoring tools.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  archive: ^4.7.1

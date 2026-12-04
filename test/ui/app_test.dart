@@ -1,0 +1,859 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oxwaldibook/domain/oxibook.dart';
+import 'package:oxwaldibook/platform/reader_platform.dart';
+import 'package:oxwaldibook/ui/app.dart';
+
+const _channel = MethodChannel('ru.oxwald.oxwaldibook/reader');
+const _recap = 'На чём я остановился';
+const _miraParagraph =
+    'Мира взяла лампу. Затем Мира заглянула в журнал и нашла код «Янтарь». '
+    'Под конец Мира закрыла журнал.';
+
+Uint8List _storyBook() {
+  final book = BookCodec.readSource(
+    utf8.encode(
+      jsonEncode({
+        'format': 1,
+        'id': 'test-context',
+        'revision': '1.0.0',
+        'title': 'Книга для карточек',
+        'author': 'Автор',
+        'description': 'Развилка с разными свидетельствами',
+      }),
+    ),
+    utf8.encode(
+      jsonEncode({
+        'start': 'hall',
+        'cards': [
+          {
+            'id': 'mira',
+            'kind': 'character',
+            'name': 'Мира из Северного Дома',
+            'aliases': ['Мира'],
+          },
+          {'id': 'court', 'kind': 'place', 'name': 'Старый двор'},
+        ],
+        'scenes': [
+          {
+            'id': 'hall',
+            'title': 'Развилка',
+            'recap': 'Вы подошли к развилке.',
+            'reveals': [
+              {'card': 'mira', 'note': 'Мира ждёт у входа.'},
+              {'card': 'court', 'note': 'Двор находится за воротами.'},
+            ],
+            'paragraphs': [
+              {
+                'text': _miraParagraph,
+                'recap': 'В журнале обнаружен код «Янтарь».',
+                'recapAfter': 'нашла код «Янтарь»',
+                'reveals': [
+                  {
+                    'card': 'mira',
+                    'note': 'У Миры есть лампа.',
+                    'after': 'взяла лампу',
+                  },
+                  {
+                    'card': 'mira',
+                    'note': 'Мира знает код «Янтарь».',
+                    'after': 'нашла код «Янтарь»',
+                  },
+                ],
+              },
+              'Старый двор пустел. Вдоль стены шелестели листья.',
+            ],
+            'choices': [
+              {'id': 'east', 'label': 'Идти на восток', 'target': 'east'},
+              {'id': 'west', 'label': 'Идти на запад', 'target': 'west'},
+            ],
+          },
+          {
+            'id': 'east',
+            'title': 'Восточная башня',
+            'recap': 'Восточный след — медный ключ.',
+            'reveals': [
+              {'card': 'mira', 'note': 'Мира нашла медный ключ.'},
+            ],
+            'paragraphs': ['Мира слышит шаги в башне.'],
+            'choices': [
+              {'id': 'bridge', 'label': 'К мосту', 'target': 'bridge'},
+            ],
+          },
+          {
+            'id': 'west',
+            'title': 'Западные ворота',
+            'recap': 'Западный след — серебряная печать.',
+            'reveals': [
+              {'card': 'mira', 'note': 'Мира нашла серебряную печать.'},
+            ],
+            'paragraphs': ['Мира остановилась у ворот.'],
+            'choices': [
+              {'id': 'bridge', 'label': 'К мосту', 'target': 'bridge'},
+            ],
+          },
+          {
+            'id': 'bridge',
+            'title': 'Мост',
+            'ending': true,
+            'recap': 'Вы перешли мост.',
+            'paragraphs': ['Мира перешла реку.'],
+          },
+        ],
+      }),
+    ),
+  );
+  return BookCodec.writeBook(book);
+}
+
+Future<void> _openContextBook(WidgetTester tester) async {
+  final platform = _Platform()
+    ..picked = {'name': 'story.oxibook', 'bytes': _storyBook()};
+  await _launch(tester, platform);
+  await _tap(tester, 'Добавить в библиотеку');
+  await _waitForIo(
+    tester,
+    () => find.textContaining('Редакция').evaluate().isNotEmpty,
+  );
+  await _tap(tester, 'Добавить');
+  await _tap(tester, 'Читать →');
+}
+
+Future<void> _pressName(WidgetTester tester, String prose, int offset) async {
+  final label = find.text(prose);
+  await tester.ensureVisible(label);
+  await tester.pumpAndSettle();
+  final rich = find.descendant(of: label, matching: find.byType(RichText));
+  final paragraph = tester.renderObject<RenderParagraph>(rich);
+  final rect = paragraph
+      .getBoxesForSelection(
+        TextSelection(baseOffset: offset, extentOffset: offset + 1),
+      )
+      .single
+      .toRect();
+  await tester.longPressAt(paragraph.localToGlobal(rect.center));
+  await tester.pumpAndSettle();
+}
+
+Finder _dialogText(String label) =>
+    find.descendant(of: find.byType(AlertDialog), matching: find.text(label));
+
+class _Platform {
+  String? state;
+  bool failLoad = false;
+  bool failSave = false;
+  Map<String, Object?>? picked;
+  final objects = <String, Uint8List>{};
+  String? exportedName;
+  Uint8List? exportedBytes;
+  final calls = <MethodCall>[];
+
+  void install() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          calls.add(call);
+          switch (call.method) {
+            case 'loadState':
+              if (failLoad) throw PlatformException(code: 'io');
+              return state;
+            case 'saveState':
+              if (failSave) throw PlatformException(code: 'io');
+              state = call.arguments as String;
+            case 'loadReaderFile':
+              return objects[call.arguments as String];
+            case 'saveReaderFile':
+              final request = call.arguments as Map;
+              objects[request['key'] as String] =
+                  request['contents'] as Uint8List;
+            case 'cleanupReaderFiles':
+              final keep = call.arguments as List;
+              objects.removeWhere((key, _) => !keep.contains(key));
+            case 'openFile':
+              return picked;
+            case 'saveFile':
+              final request = call.arguments as Map;
+              exportedName = request['name'] as String;
+              exportedBytes = request['bytes'] as Uint8List;
+              return true;
+          }
+          return null;
+        });
+  }
+
+  Map<String, dynamic> get prefs =>
+      (jsonDecode(state!) as Map)['settings'] as Map<String, dynamic>;
+
+  List<dynamic> get slots => (jsonDecode(state!) as Map)['runs'] as List;
+
+  Map<String, dynamic> readSlot(dynamic slot) =>
+      jsonDecode(utf8.decode(objects[slot['key']]!)) as Map<String, dynamic>;
+
+  Map<String, dynamic> get activeSlot {
+    final snapshot = jsonDecode(state!) as Map;
+    final active = snapshot['active'];
+    for (final slot in slots) {
+      final run = readSlot(slot);
+      if (run['runId'] == active) {
+        return {...run, 'anchor': slot['position'] ?? run['anchor']};
+      }
+    }
+    throw StateError('No active slot');
+  }
+
+  List<dynamic> arguments(String name) => calls
+      .where((call) => call.method == name)
+      .map((call) => call.arguments)
+      .toList();
+}
+
+Future<void> _launch(
+  WidgetTester tester,
+  _Platform platform, {
+  bool expectLoadFailure = false,
+}) async {
+  platform.install();
+  tester.view.reset();
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(410, 790);
+  addTearDown(tester.view.reset);
+  final heading = expectLoadFailure
+      ? 'Не удалось загрузить библиотеку'
+      : 'Библиотека';
+  await tester.runAsync(() async {
+    await tester.pumpWidget(const OxwaldIBookApp());
+    for (var i = 0; i < 30 && find.text(heading).evaluate().isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await tester.pump();
+    }
+  });
+  await tester.pumpAndSettle();
+  expect(find.text(heading), findsOneWidget);
+}
+
+Future<void> _tap(WidgetTester tester, String text) async {
+  final labels = find.text(text);
+  final reader = find.descendant(
+    of: find.byKey(const Key('reading-text')),
+    matching: find.byType(Scrollable),
+  );
+  if (labels.evaluate().isEmpty && reader.evaluate().isNotEmpty) {
+    await tester.scrollUntilVisible(labels, 220, scrollable: reader);
+  }
+  final label = labels.first;
+  await tester.ensureVisible(label);
+  await tester.pumpAndSettle();
+  await tester.tap(label);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _showPanels(WidgetTester tester) async {
+  await tester.tapAt(const Offset(5, 280));
+  await tester.pumpAndSettle();
+  expect(find.text('OxwaldIBook'), findsOneWidget);
+}
+
+Future<void> _waitForIo(WidgetTester tester, bool Function() done) async {
+  await tester.runAsync(() async {
+    for (var attempt = 0; attempt < 50 && !done(); attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await tester.pump();
+    }
+  });
+  await tester.pumpAndSettle();
+  expect(done(), isTrue);
+}
+
+void main() {
+  testWidgets(
+    'character and place cards use exact prose and the pressed position',
+    (tester) async {
+      await _openContextBook(tester);
+      final semantics = tester.ensureSemantics();
+      await _pressName(tester, _miraParagraph, 1);
+      expect(_dialogText('Мира'), findsOneWidget);
+      expect(find.bySemanticsLabel('Мира из Северного Дома'), findsNothing);
+      expect(_dialogText('Мира ждёт у входа.'), findsOneWidget);
+      expect(_dialogText('У Миры есть лампа.'), findsNothing);
+      expect(find.bySemanticsLabel('Мира знает код «Янтарь».'), findsNothing);
+      semantics.dispose();
+      await _tap(tester, 'Закрыть');
+      expect(find.text('OxwaldIBook'), findsNothing);
+
+      final second = _miraParagraph.indexOf('Мира', 2);
+      await _pressName(tester, _miraParagraph, second + 1);
+      expect(_dialogText('У Миры есть лампа.'), findsOneWidget);
+      expect(_dialogText('Мира знает код «Янтарь».'), findsNothing);
+      await _tap(tester, 'Закрыть');
+
+      final last = _miraParagraph.lastIndexOf('Мира');
+      await _pressName(tester, _miraParagraph, last + 1);
+      expect(_dialogText('Мира знает код «Янтарь».'), findsOneWidget);
+      await _tap(tester, 'Закрыть');
+
+      await _pressName(
+        tester,
+        'Старый двор пустел. Вдоль стены шелестели листья.',
+        8,
+      );
+      expect(_dialogText('Старый двор'), findsOneWidget);
+      expect(_dialogText('Двор находится за воротами.'), findsOneWidget);
+      await _tap(tester, 'Закрыть');
+
+      await _pressName(
+        tester,
+        _miraParagraph,
+        _miraParagraph.indexOf('журнал') + 2,
+      );
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('OxwaldIBook'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'recap and character knowledge remain separate across an earlier fork',
+    (tester) async {
+      await _openContextBook(tester);
+      await _showPanels(tester);
+      await _tap(tester, 'Полка');
+      await _tap(tester, _recap);
+      expect(_dialogText('Вы подошли к развилке.'), findsOneWidget);
+      expect(_dialogText('В журнале обнаружен код «Янтарь».'), findsNothing);
+      await _tap(tester, 'Закрыть');
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Идти на восток →');
+      await _tap(tester, 'К мосту →');
+      await _pressName(tester, 'Мира перешла реку.', 1);
+      expect(_dialogText('Мира нашла медный ключ.'), findsOneWidget);
+      expect(_dialogText('Мира нашла серебряную печать.'), findsNothing);
+      await _tap(tester, 'Закрыть');
+      await _tap(tester, 'Посмотреть пройденный путь');
+      await _tap(tester, 'Развилка');
+      await _pressName(tester, _miraParagraph, 1);
+      expect(_dialogText('Мира нашла медный ключ.'), findsNothing);
+      await _tap(tester, 'Закрыть');
+      await _tap(tester, 'Другая ветка отсюда');
+      await _tap(tester, 'Создать ветку');
+      await _tap(tester, 'Идти на запад →');
+      await _tap(tester, 'К мосту →');
+      await _pressName(tester, 'Мира перешла реку.', 1);
+      expect(_dialogText('Мира нашла серебряную печать.'), findsOneWidget);
+      expect(_dialogText('Мира нашла медный ключ.'), findsNothing);
+      await _tap(tester, 'Закрыть');
+
+      await _showPanels(tester);
+      await _tap(tester, 'Полка');
+      await _tap(tester, _recap);
+      expect(_dialogText('Западный след — серебряная печать.'), findsOneWidget);
+      expect(_dialogText('Восточный след — медный ключ.'), findsNothing);
+      await _tap(tester, 'Закрыть');
+      expect(find.byKey(const Key('reading-text')), findsNothing);
+      await _tap(tester, 'Сохранения');
+      final east = find.widgetWithText(ListTile, 'Мост');
+      await tester.tap(
+        find.descendant(of: east, matching: find.byTooltip(_recap)),
+      );
+      await tester.pumpAndSettle();
+      expect(_dialogText('Вы подошли к развилке.'), findsOneWidget);
+      expect(_dialogText('Восточный след — медный ключ.'), findsNothing);
+      expect(_dialogText('Западный след — серебряная печать.'), findsNothing);
+      expect(find.byKey(const Key('reading-text')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'immersive reader toggles panels on taps but not drags, pinch, or choices',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      expect(find.text('OxwaldIBook'), findsNothing);
+      expect(platform.arguments('setImmersive').last, true);
+
+      await tester.drag(
+        find.byKey(const Key('reading-text')),
+        const Offset(0, -160),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('OxwaldIBook'), findsNothing);
+
+      final a = await tester.startGesture(const Offset(160, 105), pointer: 1);
+      final b = await tester.startGesture(const Offset(250, 105), pointer: 2);
+      await a.moveBy(const Offset(-30, 0));
+      await b.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await a.up();
+      await b.up();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(tester, () => platform.state != null);
+      expect(platform.prefs['size'], greaterThan(20));
+      expect(find.text('OxwaldIBook'), findsNothing);
+
+      await _showPanels(tester);
+      expect(platform.arguments('setImmersive').last, false);
+      await tester.tapAt(const Offset(5, 280));
+      await tester.pumpAndSettle();
+      expect(find.text('OxwaldIBook'), findsNothing);
+
+      await _tap(tester, 'Осмотреть архив →');
+      expect(find.text('Станционный архив'), findsOneWidget);
+      expect(find.text('OxwaldIBook'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'cancels hub departure, then confirms it and creates an independent fork',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Сесть в поезд →');
+      expect(find.text('Уехать со станции?'), findsOneWidget);
+      expect(find.textContaining('• Осмотреть архив'), findsOneWidget);
+      expect(
+        find.textContaining('• Поговорить со смотрителем'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Остаться');
+      expect(find.text('Платформа в тумане'), findsNothing);
+      await _tap(tester, 'Сесть в поезд →');
+      await _tap(tester, 'Всё равно уехать');
+      expect(find.text('Платформа в тумане'), findsOneWidget);
+      await _tap(tester, 'Войти в вагон →');
+      final locked = find.textContaining('Нужен билет из станционного архива');
+      if (locked.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          locked,
+          220,
+          scrollable: find.byType(Scrollable),
+        );
+      }
+      expect(locked, findsOneWidget);
+      await _tap(tester, 'Сойти у реки →');
+      expect(find.text('Рассвет у реки'), findsOneWidget);
+
+      await _tap(tester, 'Посмотреть пройденный путь');
+      await _tap(tester, 'Зал ожидания');
+      await _tap(tester, 'Другая ветка отсюда');
+      await _tap(tester, 'Создать ветку');
+      await _tap(tester, 'Осмотреть архив →');
+      await _showPanels(tester);
+      await _tap(tester, 'Сохранения');
+      expect(find.text('Первое прохождение'), findsOneWidget);
+      expect(find.text('Ветка 2'), findsOneWidget);
+      expect(find.textContaining('Рассвет у реки'), findsOneWidget);
+      expect(find.textContaining('Станционный архив'), findsOneWidget);
+    },
+  );
+
+  testWidgets('sets orientation and reader theme, then reloads preferences', (
+    tester,
+  ) async {
+    final platform = _Platform();
+    await _launch(tester, platform);
+    await tester.tap(find.byTooltip('Настройки чтения'));
+    await tester.pumpAndSettle();
+    expect(find.text('Настройки чтения'), findsOneWidget);
+    final settingsList = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text('Ночная'),
+      150,
+      scrollable: settingsList,
+    );
+    await _tap(tester, 'Ночная');
+    await _tap(tester, 'Сепия');
+    await tester.scrollUntilVisible(
+      find.text('Ориентация чтения'),
+      160,
+      scrollable: settingsList,
+    );
+    final orientation = find.byKey(
+      const ValueKey(('Ориентация чтения', ReaderOrientation.system)),
+    );
+    await tester.ensureVisible(orientation);
+    await tester.tap(orientation);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Альбомная');
+    await tester.pump(const Duration(milliseconds: 600));
+    await _waitForIo(tester, () => platform.state != null);
+    expect(platform.arguments('setOrientation').last, 'landscape');
+    expect(platform.prefs['paper'], 0xffeddbc1);
+
+    await tester.pumpWidget(const SizedBox());
+    await _launch(tester, platform);
+    await _tap(tester, 'Продолжить →');
+    final readerRoot = tester.widget<ColoredBox>(
+      find.byKey(const Key('reading-text')),
+    );
+    expect(readerRoot.color, const Color(0xffeddbc1));
+    expect(platform.arguments('setOrientation').last, 'landscape');
+  });
+
+  testWidgets('exports and imports a saved slot through a preview', (
+    tester,
+  ) async {
+    final platform = _Platform();
+    await _launch(tester, platform);
+    await _tap(tester, 'Сохранения');
+    await _tap(tester, 'Экспорт .oxibooksave');
+    await _waitForIo(tester, () => platform.exportedBytes != null);
+    expect(platform.exportedName, endsWith('.oxibooksave'));
+    expect(platform.exportedBytes, isNotEmpty);
+    platform.picked = {
+      'name': platform.exportedName,
+      'bytes': platform.exportedBytes,
+    };
+    await _tap(tester, 'Импорт .oxibooksave');
+    await _waitForIo(
+      tester,
+      () =>
+          find
+              .text('Редакция 1.0.0', findRichText: true)
+              .evaluate()
+              .isNotEmpty ||
+          find.textContaining('Редакция').evaluate().isNotEmpty,
+    );
+    expect(find.text('Добавить в библиотеку'), findsOneWidget);
+    expect(find.textContaining('Редакция'), findsOneWidget);
+    await _tap(tester, 'Добавить');
+    expect(find.text('Не удалось открыть файл'), findsNothing);
+    await _waitForIo(
+      tester,
+      () => platform.state != null && platform.slots.length == 2,
+    );
+    expect(platform.slots.first['key'], isNot(platform.slots.last['key']));
+  });
+
+  testWidgets('downloads the bundled author skill from the library', (
+    tester,
+  ) async {
+    final platform = _Platform();
+    await _launch(tester, platform);
+    await _tap(tester, 'Скачать навык автора');
+    await _waitForIo(tester, () => platform.exportedBytes != null);
+    expect(platform.exportedName, 'author-oxibook.skill');
+    expect(platform.exportedBytes!.take(4), [0x50, 0x4b, 0x03, 0x04]);
+  });
+
+  testWidgets(
+    'journal shows visible facts and cheat settings preserve the prior state',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await tester.tap(find.byTooltip('Настройки чтения'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Показывать чит-меню');
+      await _tap(tester, 'Открыть чит-меню');
+      expect(find.text('Открыть скрытые факты?'), findsOneWidget);
+      await _tap(tester, 'Открыть');
+      await _tap(tester, 'Билет найден');
+      await _tap(tester, 'Применить');
+      await _showPanels(tester);
+      await _tap(tester, 'Журнал');
+      await _tap(tester, 'Факты');
+      expect(find.textContaining('билет с именем Веры'), findsOneWidget);
+      await _tap(tester, 'Сохранения');
+      expect(find.text('До чит-правки'), findsOneWidget);
+      await _tap(tester, 'До чит-правки');
+      await _showPanels(tester);
+      await _tap(tester, 'Журнал');
+      expect(find.text('Известные факты появятся здесь.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'reports a failed state write and preserves the prior snapshot until a later write succeeds',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Осмотреть архив →');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(
+        tester,
+        () =>
+            platform.state != null && platform.activeSlot['events'].length == 2,
+      );
+      final archive = platform.activeSlot['head'];
+      final before = platform.state;
+      platform.failSave = true;
+      await _tap(tester, 'Вернуться в зал →');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(
+        tester,
+        () => find
+            .text('Не удалось сохранить данные на устройстве')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(
+        find.text('Не удалось сохранить данные на устройстве'),
+        findsOneWidget,
+      );
+      expect(platform.state, before);
+
+      platform.failSave = false;
+      await _tap(tester, 'Поговорить со смотрителем →');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(tester, () => platform.activeSlot['events'].length == 4);
+      expect(
+        find.text('Не удалось сохранить данные на устройстве'),
+        findsNothing,
+      );
+      expect(platform.activeSlot['head'], isNot(archive));
+      final visits = platform.activeSlot['events'] as List;
+      expect(visits.map((visit) => visit['sceneId']), [
+        'hall',
+        'archive',
+        'hall',
+        'keeper',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'retries a failed state read without overwriting the existing snapshot',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Осмотреть архив →');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(
+        tester,
+        () =>
+            platform.state != null && platform.activeSlot['events'].length == 2,
+      );
+      final before = platform.state;
+      await tester.pumpWidget(const SizedBox());
+
+      platform.failLoad = true;
+      await _launch(tester, platform, expectLoadFailure: true);
+      expect(platform.state, before);
+      platform.failLoad = false;
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Повторить'));
+        for (
+          var i = 0;
+          i < 30 && find.text('Библиотека').evaluate().isEmpty;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Библиотека'), findsOneWidget);
+      expect(find.text('Станционный архив'), findsOneWidget);
+      expect(platform.state, before);
+    },
+  );
+
+  testWidgets('restores the same visible lines after relaunch', (tester) async {
+    final platform = _Platform();
+    await _launch(tester, platform);
+    await _tap(tester, 'Продолжить →');
+    await tester.pump(const Duration(milliseconds: 500));
+    await _waitForIo(tester, () => platform.state != null);
+    final historyWrites = platform.arguments('saveReaderFile').length;
+    await tester.drag(
+      find.byKey(const Key('reading-text')),
+      const Offset(0, -440),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    await _waitForIo(
+      tester,
+      () =>
+          platform.state != null &&
+          (platform.activeSlot['anchor']['paragraph'] as int) >= 0,
+    );
+    final anchor = platform.activeSlot['anchor'];
+    expect(anchor['paragraph'], greaterThanOrEqualTo(0));
+    expect(platform.arguments('saveReaderFile').length, historyWrites);
+    expect(platform.state!.length, lessThan(1600));
+    String lineAtTop() {
+      const focus = Offset(25, 52);
+      final paragraph = tester
+          .renderObjectList<RenderParagraph>(find.byType(RichText))
+          .firstWhere(
+            (paragraph) => (Offset.zero & paragraph.size).contains(
+              paragraph.globalToLocal(focus),
+            ),
+          );
+      final text = paragraph.text.toPlainText();
+      final position = paragraph
+          .getPositionForOffset(paragraph.globalToLocal(focus))
+          .offset;
+      return text.substring(position, (position + 20).clamp(0, text.length));
+    }
+
+    final before = lineAtTop();
+    await tester.pumpWidget(const SizedBox());
+    await _launch(tester, platform);
+    await _tap(tester, 'Продолжить →');
+    expect(lineAtTop(), before);
+  });
+
+  testWidgets(
+    'migrates a legacy saved library without changing its active run',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Осмотреть архив →');
+      await _waitForIo(
+        tester,
+        () =>
+            platform.state != null && platform.activeSlot['events'].length == 2,
+      );
+      final snapshot = jsonDecode(platform.state!) as Map<String, dynamic>;
+      final saved = platform.activeSlot;
+      final slot = platform.slots.single;
+      platform.state = jsonEncode({
+        ...snapshot,
+        'version': 1,
+        'runs': [
+          {
+            'book': slot['book'],
+            'revision': slot['revision'],
+            'data': base64Encode(platform.objects[slot['key']]!),
+          },
+        ],
+      });
+      platform.objects.clear();
+      await tester.pumpWidget(const SizedBox());
+      await _launch(tester, platform);
+      await _waitForIo(
+        tester,
+        () => (jsonDecode(platform.state!) as Map)['version'] == 2,
+      );
+      expect(platform.activeSlot['runId'], saved['runId']);
+      expect(platform.activeSlot['head'], saved['head']);
+      expect(find.text('Станционный архив'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'retains a saved run from the previous bundled edition after upgrade',
+    (tester) async {
+      final bytes = await tester.runAsync(
+        () => rootBundle.load('assets/station-v1.0.0.oxibook'),
+      );
+      final old = BookCodec.readLocalBook(
+        bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+      expect(old.revision, '1.0.0');
+      final start = ReadingRun.start(old, 'Старое прохождение');
+      final progress = start.choose(start.choices.first.id);
+      final platform = _Platform()
+        ..objects['old-run'] = BookCodec.writeSave(progress)
+        ..state = jsonEncode({
+          'version': 2,
+          'settings': {},
+          'active': progress.id,
+          'books': [],
+          'runs': [
+            {'book': old.id, 'revision': old.revision, 'key': 'old-run'},
+          ],
+        });
+      await _launch(tester, platform);
+      expect(find.text('Станционный архив'), findsOneWidget);
+      expect(find.textContaining('редакция 1.0.0'), findsOneWidget);
+      expect(find.textContaining('редакция 1.1.0'), findsOneWidget);
+      await _tap(tester, 'Продолжить →');
+      expect(find.text('Станционный архив'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'selectively restores slots from a book pack on a fresh library',
+    (tester) async {
+      final origin = _Platform();
+      await _launch(tester, origin);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Осмотреть архив →');
+      await _showPanels(tester);
+      await _tap(tester, 'Полка');
+      await tester.tap(
+        find.widgetWithText(ListTile, 'Станция последнего письма'),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Начать сначала');
+      await _tap(tester, 'Поговорить со смотрителем →');
+      await _showPanels(tester);
+      await _tap(tester, 'Сохранения');
+      await _tap(tester, 'Экспорт .oxibookpack');
+      await tester.tap(
+        find.widgetWithText(CheckboxListTile, 'Первое прохождение'),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Экспорт');
+      await _waitForIo(tester, () => origin.exportedName != null);
+      await _waitForIo(
+        tester,
+        () => origin.state != null && origin.activeSlot['events'].length == 2,
+      );
+      expect(origin.exportedName, endsWith('.oxibookpack'));
+      final keeperSlot = origin.activeSlot;
+
+      await tester.pumpWidget(const SizedBox());
+      final target = _Platform()
+        ..picked = {'name': origin.exportedName, 'bytes': origin.exportedBytes};
+      await _launch(tester, target);
+      await _tap(tester, 'Добавить в библиотеку');
+      await _waitForIo(
+        tester,
+        () => find
+            .widgetWithText(CheckboxListTile, 'Первое прохождение')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(
+        find.widgetWithText(CheckboxListTile, 'Первое прохождение'),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.widgetWithText(CheckboxListTile, 'Первое прохождение'),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Добавить');
+      await _waitForIo(
+        tester,
+        () => target.state != null && target.slots.length == 2,
+      );
+      final imported = target.readSlot(target.slots.last);
+      expect(imported['runId'], isNot(keeperSlot['runId']));
+      expect(imported['head'], keeperSlot['head']);
+    },
+  );
+
+  testWidgets(
+    'custom color remains editable with a soft keyboard on a small landscape viewport',
+    (tester) async {
+      final platform = _Platform();
+      await _launch(tester, platform);
+      tester.view.physicalSize = const Size(640, 320);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Настройки чтения'));
+      await tester.pumpAndSettle();
+      await _tap(tester, '#171B28');
+      final code = find.byType(TextField);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 120);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(code);
+      await tester.enterText(code, '#496A80');
+      await _tap(tester, 'Применить');
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitForIo(tester, () => platform.state != null);
+      expect(platform.prefs['paper'], 0xff496a80);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
