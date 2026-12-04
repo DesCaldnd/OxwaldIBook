@@ -15,8 +15,15 @@
 `ru.oxwald.oxwaldibook`, URI scheme `oxwald-ibook`, redirect
 `oxwald-sso://android` и публичный OAuth-клиент без секрета.
 Для нативного брокера OxwaldPass применяется требование общей подписи
-клиентов. С установленными выпусками OxwaldIBook сохраняется существующая
-Android-подпись, поэтому доступен вход через браузер или QR.
+клиентов. OxwaldIBook сохраняет Android-подпись установленных выпусков.
+
+## Нативный вход
+
+OxwaldIBook запрашивает обычный Device Flow, подтверждает его через
+Android Credential Manager или пароль с TOTP и получает токены приложения
+через `/pass/token`. Для этого OxwaldPass должен добавить подтверждение
+grant и разрешённый Android origin исходного сертификата читалки.
+Контракт и проверки описаны в [OxwaldPass #15](https://github.com/DesCaldnd/OxwaldPass/issues/15).
 
 ## Обмен книгами
 

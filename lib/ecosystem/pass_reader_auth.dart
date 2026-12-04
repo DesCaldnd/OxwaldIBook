@@ -32,6 +32,13 @@ class ReaderDeviceGrant {
   final Duration interval;
 }
 
+class ReaderPasskeyChallenge {
+  const ReaderPasskeyChallenge(this.sessionId, this.publicKey);
+
+  final String sessionId;
+  final Map<String, dynamic> publicKey;
+}
+
 /// OxwaldPass uses the public OAuth form endpoints and signs its protobuf wire
 /// payload. The SDK supplies PKCE, Android broker trust and device key storage.
 class PassReaderAuth {
@@ -126,6 +133,92 @@ class PassReaderAuth {
     'client_id': readerAppId,
     'refresh_token': refreshToken,
   });
+
+  /// Approval of an IBook grant does not mint a first-party OxwaldPass session.
+  /// The app still polls the configured issuer's normal OAuth token endpoint.
+  Future<ReaderPasskeyChallenge> beginDevicePasskey(
+    ReaderDeviceGrant grant, {
+    String? identifier,
+  }) async {
+    final response = await _nativeAuth('passkey/start', grant, {
+      if (identifier != null && identifier.isNotEmpty) 'identifier': identifier,
+    });
+    final sessionId = _string(response, 'session_id');
+    final publicKey = _object(response['publicKey']);
+    if (sessionId.length > 192 ||
+        publicKey['rpId'] != issuer.host ||
+        publicKey['userVerification'] != 'required' ||
+        _string(publicKey, 'challenge').length > 4096) {
+      throw const PassAuthFailure('invalid_passkey_challenge');
+    }
+    return ReaderPasskeyChallenge(sessionId, publicKey);
+  }
+
+  Future<void> approveDeviceWithPasskey(
+    ReaderDeviceGrant grant,
+    ReaderPasskeyChallenge challenge,
+    Map<String, dynamic> assertion,
+  ) async {
+    final response = await _nativeAuth('passkey/finish', grant, {
+      'session_id': challenge.sessionId,
+      'credential': assertion,
+    });
+    _requireApproval(response);
+  }
+
+  Future<void> approveDeviceWithPassword(
+    ReaderDeviceGrant grant, {
+    required String identifier,
+    required String password,
+    String? totp,
+  }) async {
+    final response = await _nativeAuth('password', grant, {
+      'identifier': identifier,
+      'password': password,
+      if (totp != null && totp.isNotEmpty) 'totp_code': totp,
+    });
+    _requireApproval(response);
+  }
+
+  Future<Map<String, dynamic>> _nativeAuth(
+    String route,
+    ReaderDeviceGrant grant,
+    Map<String, Object?> fields,
+  ) async {
+    if (!_clock().isBefore(grant.expiresAt)) {
+      throw const PassAuthFailure('expired_token');
+    }
+    final request = http.Request('POST', endpoint('api/v1/auth/device/$route'))
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/json; charset=utf-8'
+      ..headers['Accept'] = 'application/json'
+      ..bodyBytes = utf8.encode(
+        jsonEncode({
+          'client_id': readerAppId,
+          'device_code': grant.code,
+          ...fields,
+        }),
+      );
+    final response = await http.Response.fromStream(
+      await _http.send(request).timeout(_timeout),
+    ).timeout(_timeout);
+    if (const {404, 405, 501}.contains(response.statusCode)) {
+      throw const PassAuthFailure('native_auth_unavailable');
+    }
+    if (response.statusCode == 429) throw const PassAuthFailure('rate_limited');
+    final payload = _object(jsonDecode(utf8.decode(response.bodyBytes)));
+    if (response.statusCode != 200) {
+      final error = payload['error'];
+      final code = error is Map ? error['code'] : error;
+      throw PassAuthFailure(code is String ? code : 'oauth_error');
+    }
+    return payload;
+  }
+
+  static void _requireApproval(Map<String, dynamic> payload) {
+    if (payload['approved'] != true)
+      throw const PassAuthFailure('authorization_pending');
+  }
 
   Future<void> revoke(String refreshToken) async {
     final request = http.Request('POST', endpoint('revoke'))

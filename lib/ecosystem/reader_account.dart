@@ -10,8 +10,8 @@ import 'package:grpc/grpc.dart';
 import 'package:oxwald_auth/oxwald_auth.dart';
 import 'package:oxwald_proto/oxwald_proto.dart' as proto;
 import 'package:path_provider/path_provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../platform/reader_credentials.dart';
 import 'pass_reader_auth.dart';
 import 'reader_identity.dart';
 
@@ -20,6 +20,7 @@ class ReaderAccount extends ChangeNotifier {
     PassReaderAuth? auth,
     SecureStorage storage = const ReaderSecureStorage(),
     AndroidSsoBridge? bridge,
+    ReaderCredentials? credentials,
   }) : _storage = storage,
        _auth = auth ?? _defaultAuth(storage),
        _broker = AndroidSsoCoordinator(
@@ -33,15 +34,20 @@ class ReaderAccount extends ChangeNotifier {
        _key = DeviceKeyManager(
          storage: storage,
          keyPrefix: 'ibook.pass.device',
-       );
+       ) {
+    _credentials =
+        credentials ?? ReaderCredentials(relyingPartyId: _auth.issuer.host);
+  }
 
   final SecureStorage _storage;
   final PassReaderAuth _auth;
   final AndroidSsoCoordinator _broker;
   final DeviceKeyManager _key;
+  late final ReaderCredentials _credentials;
   AuthPrincipal? _principal;
   _StoredSession? _session;
   ReaderDeviceGrant? _grant;
+  ReaderDeviceGrant? _passwordGrant;
   Future<void>? _refreshing;
   Future<void> _sessionWrites = Future<void>.value();
   Timer? _reconnect;
@@ -49,6 +55,11 @@ class ReaderAccount extends ChangeNotifier {
   bool _restoring = true;
   bool _busy = false;
   bool _online = false;
+  bool _needsTotp = false;
+  bool _nativeAuthUnavailable = false;
+  bool _automaticCredentialTried = false;
+  bool _suppressAutomaticCredential = false;
+  bool _credentialPrompt = false;
   bool _foreground = false;
   bool _disposed = false;
   int _operation = 0;
@@ -61,11 +72,23 @@ class ReaderAccount extends ChangeNotifier {
   bool get isOnline => isAuthenticated && _online;
   bool get restoring => _restoring;
   bool get busy => _busy;
+  bool get needsTotp => _needsTotp;
+  bool get passkeySupported => _credentials.supported;
+  bool get canOfferSavedCredential =>
+      !_restoring &&
+      !_busy &&
+      !_disposed &&
+      !isAuthenticated &&
+      passkeySupported &&
+      !_nativeAuthUnavailable &&
+      !_automaticCredentialTried &&
+      !_suppressAutomaticCredential;
   String? get error => _error;
   ReaderDeviceGrant? get grant => _grant;
   Uri get issuer => _auth.issuer;
   ClientChannel get channel => _auth.channel;
   String get _sessionKey => 'ibook.pass.session.$issuer';
+  String get _signedOutKey => '$_sessionKey.explicit_sign_out';
 
   static const _reconnectInterval = Duration(seconds: 30);
 
@@ -133,7 +156,10 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> restore() async {
     if (!_restoring) return;
     try {
-      final stored = await _storage.read(_sessionKey);
+      _suppressAutomaticCredential = await _storage.read(_signedOutKey) == '1';
+      final stored = _suppressAutomaticCredential
+          ? null
+          : await _storage.read(_sessionKey);
       if (stored != null) {
         final session = _StoredSession.decode(stored);
         _session = session;
@@ -153,53 +179,158 @@ class ReaderAccount extends ChangeNotifier {
     }
   }
 
-  /// Try the trusted installed Pass first. Browser device verification also
-  /// works with different Android signing keys and supports Passkeys/password.
-  Future<void> signIn({bool browserOnly = false}) async {
-    if (_busy || isAuthenticated) return;
+  /// The trusted hub broker is optional. Off-device QR uses the same scoped
+  /// device grant without launching an external browser from the reader.
+  Future<void> signIn({bool qrOnly = false}) => _runSignIn((operation) async {
+    _needsTotp = false;
+    _passwordGrant = null;
+    if (!qrOnly && Platform.isAndroid) {
+      final pkce = await PkceChallenge.generate();
+      final result = await _broker.tryAuthorize(
+        AndroidSsoRequest(
+          clientId: readerAppId,
+          codeChallenge: pkce.codeChallenge,
+          scopes: readerScopes,
+          state: PkceChallenge.generateState(),
+          packageName: 'ru.oxwald.pass',
+          action: 'ru.oxwald.pass.ACTION_SSO_AUTH',
+        ),
+      );
+      if (result != null) {
+        if (result.redirectUri != 'oxwald-sso://android') {
+          throw const PassAuthFailure('invalid_redirect');
+        }
+        final response = await _auth.exchange(
+          result.authorizationCode,
+          pkce.codeVerifier,
+          result.redirectUri,
+        );
+        await _accept(response, operation);
+        return;
+      }
+    }
+    final grant = await _auth.authorizeDevice();
+    if (!_current(operation)) return;
+    _grant = grant;
+    _changed();
+    await _waitForApproval(grant, operation);
+  });
+
+  Future<void> tryAvailableCredential() async {
+    if (!canOfferSavedCredential) return;
+    _automaticCredentialTried = true;
+    await signInWithPasskey(immediatelyAvailable: true);
+  }
+
+  Future<void> signInWithPasskey({
+    String? identifier,
+    bool immediatelyAvailable = false,
+  }) => _runSignIn((operation) async {
+    _needsTotp = false;
+    _passwordGrant = null;
+    if (!passkeySupported) {
+      throw const ReaderCredentialException(ReaderCredentialIssue.unavailable);
+    }
+    final login = identifier?.trim();
+    if (login != null && login.length > 320)
+      throw const PassAuthFailure('invalid_credentials');
+    final grant = await _auth.authorizeDevice();
+    if (!_current(operation)) return;
+    final challenge = await _auth.beginDevicePasskey(grant, identifier: login);
+    if (!_current(operation)) return;
+    _credentialPrompt = true;
+    late final Map<String, dynamic> assertion;
+    try {
+      assertion = await _credentials.assertion(
+        challenge.publicKey,
+        immediatelyAvailable: immediatelyAvailable,
+      );
+    } finally {
+      if (_current(operation)) _credentialPrompt = false;
+    }
+    if (!_current(operation)) return;
+    await _auth.approveDeviceWithPasskey(grant, challenge, assertion);
+    if (!_current(operation)) return;
+    await _waitForApproval(grant, operation);
+  }, quietlyIfNoCredential: immediatelyAvailable);
+
+  Future<void> signInWithPassword(
+    String identifier,
+    String password, {
+    String? totp,
+  }) => _runSignIn((operation) async {
+    final login = identifier.trim();
+    final secondFactor = totp?.trim();
+    if (login.isEmpty ||
+        login.length > 320 ||
+        password.isEmpty ||
+        password.length > 4096 ||
+        (secondFactor?.length ?? 0) > 128) {
+      throw const PassAuthFailure('invalid_credentials');
+    }
+    final saved = _passwordGrant;
+    final grant = saved != null && DateTime.now().isBefore(saved.expiresAt)
+        ? saved
+        : await _auth.authorizeDevice();
+    if (!_current(operation)) return;
+    _passwordGrant = grant;
+    await _auth.approveDeviceWithPassword(
+      grant,
+      identifier: login,
+      password: password,
+      totp: secondFactor,
+    );
+    if (!_current(operation)) return;
+    _needsTotp = false;
+    _passwordGrant = null;
+    await _waitForApproval(grant, operation);
+  });
+
+  Future<void> _runSignIn(
+    Future<void> Function(int) run, {
+    bool quietlyIfNoCredential = false,
+  }) async {
+    if (_busy || isAuthenticated || _disposed) return;
     final operation = ++_operation;
     _error = null;
     _busy = true;
     _changed();
     try {
-      if (!browserOnly && Platform.isAndroid) {
-        final pkce = await PkceChallenge.generate();
-        final result = await _broker.tryAuthorize(
-          AndroidSsoRequest(
-            clientId: readerAppId,
-            codeChallenge: pkce.codeChallenge,
-            scopes: readerScopes,
-            state: PkceChallenge.generateState(),
-            packageName: 'ru.oxwald.pass',
-            action: 'ru.oxwald.pass.ACTION_SSO_AUTH',
-          ),
-        );
-        if (result != null) {
-          if (result.redirectUri != 'oxwald-sso://android') {
-            throw const PassAuthFailure('invalid_redirect');
-          }
-          final response = await _auth.exchange(
-            result.authorizationCode,
-            pkce.codeVerifier,
-            result.redirectUri,
-          );
-          await _accept(response, operation);
-          return;
-        }
-      }
-      final grant = await _auth.authorizeDevice();
-      if (!_current(operation)) return;
-      _grant = grant;
-      _changed();
-      await _waitForApproval(grant, operation);
+      await run(operation);
     } on Exception catch (error) {
       if (_current(operation)) {
+        if (error is PassAuthFailure) {
+          if (error.code == 'native_auth_unavailable')
+            _nativeAuthUnavailable = true;
+          if (error.code == 'totp_required') _needsTotp = true;
+          if (const {'expired_token', 'invalid_grant'}.contains(error.code))
+            _passwordGrant = null;
+        }
         _error = switch (error) {
           PassAuthFailure(code: 'invalid_client') =>
             'OxwaldIBook ещё не зарегистрирован в OxwaldPass',
+          PassAuthFailure(code: 'native_auth_unavailable') =>
+            'Для входа в приложении нужно обновление сервера OxwaldPass',
+          PassAuthFailure(code: 'totp_required') =>
+            'Введите код двухфакторной защиты',
+          PassAuthFailure(code: 'invalid_credentials' || 'invalid_totp') =>
+            'Проверьте логин, пароль и код двухфакторной защиты',
+          PassAuthFailure(code: 'rate_limited') =>
+            'Слишком много попыток. Попробуйте позже',
           PassAuthFailure(code: 'access_denied') => 'Вход отклонён',
           PassAuthFailure(code: 'expired_token') =>
             'Код истёк. Запросите новый',
+          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
+            null,
+          ReaderCredentialException(issue: ReaderCredentialIssue.unavailable)
+              when quietlyIfNoCredential =>
+            null,
+          ReaderCredentialException(issue: ReaderCredentialIssue.unavailable) =>
+            'На устройстве нет доступного ключа OxwaldPass',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.notConfigured,
+          ) =>
+            'OxwaldPass ещё не разрешил этому приложению использовать сохранённые ключи',
           _ => 'Не удалось войти в OxwaldPass',
         };
       }
@@ -230,22 +361,16 @@ class ReaderAccount extends ChangeNotifier {
     throw const PassAuthFailure('expired_token');
   }
 
-  Future<void> openVerification() async {
-    final path = _grant?.url;
-    if (path == null) return;
-    try {
-      if (await launchUrl(path, mode: LaunchMode.externalApplication)) return;
-    } on PlatformException {
-      // The verification QR remains usable on a second device.
-    }
-    _error = 'Не удалось открыть браузер';
-    _changed();
-  }
-
   void cancelSignIn() {
     _operation++;
     _grant = null;
+    _passwordGrant = null;
+    _needsTotp = false;
     _busy = false;
+    if (_credentialPrompt) {
+      _credentialPrompt = false;
+      unawaited(_credentials.cancel());
+    }
     _changed();
   }
 
@@ -382,6 +507,8 @@ class ReaderAccount extends ChangeNotifier {
     _passportExpiry?.cancel();
     _principal = principal;
     _online = true;
+    _suppressAutomaticCredential = false;
+    _nativeAuthUnavailable = false;
     _error = null;
     _changed();
   }
@@ -398,7 +525,7 @@ class ReaderAccount extends ChangeNotifier {
     return PassReaderAuth.options(current.access);
   }
 
-  Future<void> _clear(int operation) async {
+  Future<void> _clear(int operation, {bool explicitSignOut = false}) async {
     if (!_current(operation)) return;
     _passportExpiry?.cancel();
     _session = null;
@@ -406,7 +533,7 @@ class ReaderAccount extends ChangeNotifier {
     _online = false;
     _changed();
     try {
-      await _writeSession(operation, null);
+      await _writeSession(operation, null, explicitSignOut: explicitSignOut);
     } on Exception {
       if (_current(operation)) {
         _error = 'Не удалось очистить сохранённый вход на устройстве';
@@ -415,12 +542,23 @@ class ReaderAccount extends ChangeNotifier {
     }
   }
 
-  Future<void> _writeSession(int operation, _StoredSession? session) {
+  Future<void> _writeSession(
+    int operation,
+    _StoredSession? session, {
+    bool explicitSignOut = false,
+  }) {
     final write = _sessionWrites.then((_) async {
       if (session == null) {
-        await _storage.delete(_sessionKey);
+        try {
+          await _storage.delete(_sessionKey);
+        } finally {
+          if (explicitSignOut) await _storage.write(_signedOutKey, '1');
+        }
       } else if (_current(operation)) {
         await _storage.write(_sessionKey, session.encode());
+        if (_suppressAutomaticCredential && _current(operation)) {
+          await _storage.delete(_signedOutKey);
+        }
       }
     });
     _sessionWrites = write.then<void>(
@@ -433,7 +571,8 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> signOut() async {
     final refresh = _session?.refresh;
     final operation = ++_operation;
-    await _clear(operation);
+    _suppressAutomaticCredential = true;
+    await _clear(operation, explicitSignOut: true);
     if (refresh == null) return;
     try {
       await _auth.revoke(refresh);

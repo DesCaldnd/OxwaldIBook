@@ -10,6 +10,7 @@ import 'package:oxwald_auth/oxwald_auth.dart';
 import 'package:oxwald_proto/oxwald_proto.dart' as proto;
 import 'package:oxwaldibook/ecosystem/pass_reader_auth.dart';
 import 'package:oxwaldibook/ecosystem/reader_account.dart';
+import 'package:oxwaldibook/platform/reader_credentials.dart';
 import 'package:oxwaldibook/ui/app.dart';
 
 String _base64(List<int> data) => base64UrlEncode(data).replaceAll('=', '');
@@ -229,6 +230,143 @@ void main() {
     },
   );
 
+  ReaderDeviceGrant availableGrant() => ReaderDeviceGrant(
+    code: 'test-grant-code',
+    userCode: 'TEST-CODE',
+    url: issuer.replace(path: '/pass/device'),
+    expiresAt: now.add(const Duration(minutes: 5)),
+    interval: const Duration(seconds: 5),
+  );
+
+  test(
+    'native passkey uses a single scoped grant and rejects a different rpId',
+    () async {
+      final requests = <(String, Map<String, dynamic>)>[];
+      var validRpId = true;
+      final transport = auth((request) async {
+        expect(request.headers.containsKey('Authorization'), isFalse);
+        expect(request.headers.containsKey('Cookie'), isFalse);
+        final body =
+            jsonDecode(utf8.decode(request.bodyBytes)) as Map<String, dynamic>;
+        requests.add((request.url.path, body));
+        if (request.url.path.endsWith('/start')) {
+          return http.Response(
+            jsonEncode({
+              'session_id': 'ceremony',
+              'publicKey': {
+                'rpId': validRpId ? issuer.host : 'unrelated.example.test',
+                'challenge': 'sample',
+                'userVerification': 'required',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{"approved":true}', 200);
+      });
+      addTearDown(transport.close);
+      final grant = availableGrant();
+      final challenge = await transport.beginDevicePasskey(grant);
+      expect(challenge.publicKey['rpId'], issuer.host);
+      final credential = {
+        'id': 'test-assertion',
+        'response': {'authenticatorData': 'example'},
+      };
+      await transport.approveDeviceWithPasskey(grant, challenge, credential);
+      expect(requests.map((request) => request.$1), [
+        '/pass/api/v1/auth/device/passkey/start',
+        '/pass/api/v1/auth/device/passkey/finish',
+      ]);
+      expect(requests.map((request) => request.$2), [
+        {'client_id': 'oxwald.ibook', 'device_code': 'test-grant-code'},
+        {
+          'client_id': 'oxwald.ibook',
+          'device_code': 'test-grant-code',
+          'session_id': 'ceremony',
+          'credential': credential,
+        },
+      ]);
+      validRpId = false;
+      await expectLater(
+        transport.beginDevicePasskey(grant),
+        throwsA(isA<PassAuthFailure>()),
+      );
+    },
+  );
+
+  test('native password keeps TOTP within the grant and refuses a hub token response', () async {
+    final requests = <Map<String, dynamic>>[];
+    final transport = auth((request) async {
+      expect(request.url.path, '/pass/api/v1/auth/device/password');
+      expect(request.headers.containsKey('Authorization'), isFalse);
+      requests.add(
+        jsonDecode(utf8.decode(request.bodyBytes)) as Map<String, dynamic>,
+      );
+      return requests.length == 1
+          ? http.Response('{"error":{"code":"totp_required"}}', 401)
+          : http.Response('{"access_token":"wrong-protocol"}', 200);
+    });
+    addTearDown(transport.close);
+    final grant = availableGrant();
+    await expectLater(
+      transport.approveDeviceWithPassword(
+        grant,
+        identifier: 'reader',
+        password: ' test-password ',
+      ),
+      throwsA(
+        isA<PassAuthFailure>().having(
+          (error) => error.code,
+          'code',
+          'totp_required',
+        ),
+      ),
+    );
+    await expectLater(
+      transport.approveDeviceWithPassword(
+        grant,
+        identifier: 'reader',
+        password: ' test-password ',
+        totp: '123456',
+      ),
+      throwsA(
+        isA<PassAuthFailure>().having(
+          (error) => error.code,
+          'code',
+          'authorization_pending',
+        ),
+      ),
+    );
+    expect(requests.first['client_id'], 'oxwald.ibook');
+    expect(requests.first['password'], ' test-password ');
+    expect(requests.first.containsKey('totp_code'), isFalse);
+    expect(requests.last['totp_code'], '123456');
+    expect(requests.map((request) => request['device_code']), [
+      'test-grant-code',
+      'test-grant-code',
+    ]);
+  });
+
+  test(
+    'old server missing the native endpoint yields an actionable error',
+    () async {
+      final transport = auth(
+        (request) async => http.Response('<html>Not found</html>', 404),
+      );
+      addTearDown(transport.close);
+      await expectLater(
+        transport.beginDevicePasskey(availableGrant()),
+        throwsA(
+          isA<PassAuthFailure>().having(
+            (error) => error.code,
+            'code',
+            'native_auth_unavailable',
+          ),
+        ),
+      );
+    },
+  );
+
   testWidgets('production shell starts at the login wall without an account', (
     tester,
   ) async {
@@ -239,6 +377,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Войти через OxwaldPass'), findsOneWidget);
     expect(find.text('Библиотека'), findsNothing);
+  });
+
+  test('saved credential is attempted once and explicit sign-out suppresses it across restore', () async {
+    final transport = _SavedPasskeyAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    expect(account.canOfferSavedCredential, isTrue);
+    await account.tryAvailableCredential();
+    await account.tryAvailableCredential();
+    expect(credentials.immediateAttempts, [true]);
+    expect(transport.grantCount, 1);
+    expect(account.error, isNull);
+
+    await account.signOut();
+    final restored = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+    );
+    addTearDown(restored.dispose);
+    await restored.restore();
+    expect(restored.canOfferSavedCredential, isFalse);
+    await restored.tryAvailableCredential();
+    expect(transport.grantCount, 1);
   });
 
   testWidgets(
@@ -303,6 +475,56 @@ void main() {
       );
     },
   );
+}
+
+final class _ImmediateCredential extends ReaderCredentials {
+  _ImmediateCredential({required super.relyingPartyId});
+
+  final immediateAttempts = <bool>[];
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<Map<String, dynamic>> assertion(
+    Map<String, dynamic> publicKey, {
+    required bool immediatelyAvailable,
+  }) async {
+    immediateAttempts.add(immediatelyAvailable);
+    throw const ReaderCredentialException(ReaderCredentialIssue.unavailable);
+  }
+}
+
+final class _SavedPasskeyAuth extends PassReaderAuth {
+  _SavedPasskeyAuth({
+    required super.issuer,
+    required super.channel,
+    required super.storage,
+  });
+
+  int grantCount = 0;
+
+  @override
+  Future<ReaderDeviceGrant> authorizeDevice() async {
+    grantCount++;
+    return ReaderDeviceGrant(
+      code: 'test-grant',
+      userCode: 'TEST-CODE',
+      url: endpoint('device'),
+      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+      interval: const Duration(seconds: 5),
+    );
+  }
+
+  @override
+  Future<ReaderPasskeyChallenge> beginDevicePasskey(
+    ReaderDeviceGrant grant, {
+    String? identifier,
+  }) async => ReaderPasskeyChallenge('test-ceremony', {
+    'rpId': issuer.host,
+    'challenge': 'example',
+    'userVerification': 'required',
+  });
 }
 
 final class _ReconnectAuth extends PassReaderAuth {
