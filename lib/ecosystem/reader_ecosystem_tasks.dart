@@ -26,6 +26,8 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
   ReaderActivity? _activity;
   ReaderUpdates? _updates;
   ActivityCard? _pendingActivity;
+  Set<(String, String)> _hiddenBooks = const {};
+  bool _needsActivityCleanup = false;
   (ReadingRun, ReadingAnchor)? _visible;
   Timer? _activityTimer;
   DateTime? _lastChecked;
@@ -100,7 +102,26 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
     }
   }
 
-  void observeRun(ReadingRun run, ReadingAnchor anchor) {
+  void setHiddenBooks(Set<(String, String)> books) {
+    if (setEquals(_hiddenBooks, books)) return;
+    _hiddenBooks = Set.unmodifiable(books);
+    _needsActivityCleanup = books.isNotEmpty;
+    final pending = _pendingActivity;
+    if (pending != null && matchesHiddenReadingBook(pending, books)) {
+      _pendingActivity = null;
+    }
+    final visible = _visible?.$1.book;
+    if (visible != null && books.contains((visible.id, visible.revision))) {
+      _visible = null;
+    }
+    _queueActivity();
+  }
+
+  void observeRun(
+    ReadingRun run,
+    ReadingAnchor anchor, {
+    bool shareActivity = true,
+  }) {
     if (!_reading) return;
     final event = anchor.eventId == run.head.id
         ? run.head
@@ -110,6 +131,7 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
         run.book.scenes[event.sceneId]!.ending &&
         anchor.paragraph >= run.visibleParagraphs(event).length - 1;
     _pulse?.observePage(runId: run.id, eventId: event.id, finished: finished);
+    if (!shareActivity) return;
     final previous = _visible;
     _visible = (run, anchor);
     final identity = _identity;
@@ -122,7 +144,9 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
   }
 
   void _queueActivity({Duration delay = const Duration(seconds: 2)}) {
-    if (_pendingActivity == null ||
+    if (_disposed ||
+        _activity == null ||
+        (_pendingActivity == null && !_needsActivityCleanup) ||
         _activityTimer?.isActive == true ||
         !_account.isOnline)
       return;
@@ -132,16 +156,31 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
   Future<void> _sendActivity() async {
     final card = _pendingActivity;
     final service = _activity;
-    if (card == null ||
+    final identity = _identity;
+    final cleanup = _needsActivityCleanup;
+    final hiddenBooks = _hiddenBooks;
+    if ((card == null && !cleanup) ||
         service == null ||
+        identity == null ||
         !_account.isOnline ||
         _sendingActivity)
       return;
     _sendingActivity = true;
     var succeeded = false;
     try {
-      await service.publish(card);
-      if (identical(_pendingActivity, card)) _pendingActivity = null;
+      if (cleanup) {
+        await service.clearHidden(identity.$2, hiddenBooks);
+        if (identical(_activity, service) &&
+            identical(_hiddenBooks, hiddenBooks)) {
+          _needsActivityCleanup = false;
+        }
+      }
+      if (card != null &&
+          identical(_activity, service) &&
+          identical(_pendingActivity, card)) {
+        await service.publish(card);
+        if (identical(_pendingActivity, card)) _pendingActivity = null;
+      }
       succeeded = true;
     } on Exception {
       // A newer position, the next reading session, or reconnect will retry.
@@ -209,6 +248,7 @@ final class ReaderEcosystemTasks extends ChangeNotifier {
     _update = null;
     _lastChecked = null;
     _pendingActivity = null;
+    _needsActivityCleanup = _hiddenBooks.isNotEmpty;
     _visible = null;
     _pulse?.dispose();
     _pulse = null;

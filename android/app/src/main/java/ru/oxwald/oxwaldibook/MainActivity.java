@@ -229,15 +229,21 @@ public final class MainActivity extends FlutterActivity {
                     result.error("version_unavailable", "Cannot read the installed version", null);
                 }
                 return;
+            case "verifyReaderRelease":
+                byte[] releaseDigest = call.argument("digest");
+                byte[] releaseSignature = call.argument("signature");
+                runStorage(result, () -> ReaderUpdateInstaller.verifyRelease(this, releaseDigest, releaseSignature));
+                return;
             case "installReaderUpdate":
-                if (!(call.arguments instanceof Number)) {
+                Number candidateBuild = call.argument("build");
+                String candidateVersion = call.argument("version");
+                if (candidateBuild == null || candidateVersion == null) {
                     result.error("invalid_update", "Missing update version", null);
                     return;
                 }
-                final long expectedVersion = ((Number) call.arguments).longValue();
                 STORAGE.execute(() -> {
                     try {
-                        final File apk = ReaderUpdateInstaller.validate(this, expectedVersion);
+                        final File apk = ReaderUpdateInstaller.validate(this, candidateBuild.longValue(), candidateVersion);
                         runOnUiThread(() -> {
                             try {
                                 result.success(ReaderUpdateInstaller.launch(this, apk));

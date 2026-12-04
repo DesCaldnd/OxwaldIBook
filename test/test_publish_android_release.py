@@ -1,10 +1,13 @@
+import base64
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -13,6 +16,7 @@ CERT = "99167af34c5994925f657e7578d4be859fd19d31c14defcb516e99bc3b002f30"
 COMMIT = "a" * 40
 
 MOCK_PROGRAM = r'''#!/usr/bin/env python3
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,7 +37,8 @@ elif command in ("dart", "sleep"):
     pass
 elif command == "curl":
     target = Path(args[args.index("--output") + 1])
-    target.write_text(state["assets"]["OxwaldIBook-android.apk"])
+    name = args[-1].rsplit("/", 1)[-1]
+    target.write_bytes(base64.b64decode(state["assets"][name]))
 elif args[0] == "api":
     path = args[2] if args[1] == "--paginate" else args[1]
     if path == "repos/DesCaldnd/OxwaldIBook":
@@ -60,13 +65,13 @@ elif args[:2] == ["release", "view"]:
 elif args[:2] == ["release", "download"]:
     name = args[args.index("--pattern") + 1]
     directory = Path(args[args.index("--dir") + 1])
-    (directory / name).write_text(state["assets"][name])
+    (directory / name).write_bytes(base64.b64decode(state["assets"][name]))
 elif args[:2] == ["release", "upload"]:
     assert "--clobber" not in args and state["release"] == "draft"
     for location in args[5:]:
         asset = Path(location)
         assert asset.name not in state["assets"]
-        state["assets"][asset.name] = asset.read_text()
+        state["assets"][asset.name] = base64.b64encode(asset.read_bytes()).decode()
     state["writes"].append("upload")
 elif args[:2] == ["release", "edit"]:
     assert "--draft=false" in args and state["release"] == "draft"
@@ -112,6 +117,7 @@ class AndroidReleasePublicationTests(unittest.TestCase):
         (self.dist / "SOURCE_COMMIT").write_text(COMMIT + "\n")
         for asset in ASSETS:
             (self.dist / asset).write_text(asset + " fixture\n")
+        self.write_apk()
         for directory, commands in (
             (self.bin, ("gh", "dart", "git", "curl", "sleep")),
             (tools, ("apksigner", "aapt2")),
@@ -121,10 +127,18 @@ class AndroidReleasePublicationTests(unittest.TestCase):
                 prog.write_text(MOCK_PROGRAM)
                 prog.chmod(0o700)
 
+    def write_apk(self, missing_library=None):
+        with zipfile.ZipFile(self.dist / ASSETS[0], "w") as archive:
+            for abi in ("armeabi-v7a", "arm64-v8a", "x86_64"):
+                for library in ("libflutter.so", "libapp.so"):
+                    path = f"lib/{abi}/{library}"
+                    if path != missing_library:
+                        archive.writestr(path, "fixture")
+
     def publish(self):
         self.state_file.write_text(json.dumps(self.state))
         result = subprocess.run(
-            ["bash", "tools/publish_github_release.sh", str(self.dist)],
+            [sys.executable, "-B", "tools/publish_github_release.py", "publish", str(self.dist)],
             check=False,
             capture_output=True,
             text=True,
@@ -152,7 +166,7 @@ class AndroidReleasePublicationTests(unittest.TestCase):
                 self.state.update(
                     release=release,
                     tag=COMMIT,
-                    assets={ASSETS[0]: "different"},
+                    assets={ASSETS[0]: base64.b64encode(b"different").decode()},
                 )
                 result = self.publish()
                 self.assertNotEqual(result.returncode, 0)
@@ -182,6 +196,13 @@ class AndroidReleasePublicationTests(unittest.TestCase):
         result = self.publish()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must exceed the existing build 3", result.stderr)
+        self.assertEqual(self.state["writes"], [])
+
+    def test_requires_the_flutter_engine_even_when_aapt_reports_the_abi(self):
+        self.write_apk(missing_library="lib/x86_64/libflutter.so")
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing Flutter runtime x86_64/libflutter.so", result.stderr)
         self.assertEqual(self.state["writes"], [])
 
     def test_gradle_retry_removes_only_corrupt_wrapper_entries(self):

@@ -70,6 +70,7 @@ void main() {
         positions: {},
         settings: {'size': 25},
         externalImports: {},
+        hiddenBooks: {bookKey(secondSnapshot.books.first)},
         active: privateRun.id,
         legacy: false,
       ));
@@ -78,12 +79,14 @@ void main() {
       final restoredOwnerSnapshot = await restoredOwner.load(demo, fallback);
       expect(restoredOwnerSnapshot.settings['size'], 22);
       expect(restoredOwnerSnapshot.runs, isEmpty);
+      expect(restoredOwnerSnapshot.hiddenBooks, isEmpty);
       expect(await restoredOwner.loadVaultState(), {'marker': 'first'});
 
       final restoredSecond = ReaderStore(userId: 'second');
       final restoredSecondSnapshot = await restoredSecond.load(demo, fallback);
       expect(restoredSecondSnapshot.settings['size'], 25);
       expect(restoredSecondSnapshot.runs.single.id, privateRun.id);
+      expect(restoredSecondSnapshot.hiddenBooks, {bookKey(privateRun.book)});
       expect(await restoredSecond.loadVaultState(), {'marker': 'second'});
     },
   );

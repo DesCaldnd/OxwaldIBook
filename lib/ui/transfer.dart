@@ -27,6 +27,7 @@ extension _Transfer on _ShellState {
           .toList();
       _refresh(() {
         if (existing == null) _books.add(preview.book);
+        _hiddenBooks.remove(bookKey(preview.book));
         _runs.addAll(imports);
         _book = existing ?? preview.book;
       });

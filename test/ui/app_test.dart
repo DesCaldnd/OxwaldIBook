@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -365,8 +365,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await _waitForIo(
       tester,
-      () =>
-          platform.state != null && platform.activeSlot['events'].length == 2,
+      () => platform.state != null && platform.activeSlot['events'].length == 2,
     );
     final saved = platform.activeSlot;
     await _showPanels(tester);
@@ -393,7 +392,10 @@ void main() {
       account.switchAccount('second-account');
       await tester.pump();
     });
-    await _waitForIo(tester, () => find.text('Библиотека').evaluate().isNotEmpty);
+    await _waitForIo(
+      tester,
+      () => find.text('Библиотека').evaluate().isNotEmpty,
+    );
     expect(find.text('Зал ожидания'), findsOneWidget);
     expect(find.text('Станционный архив'), findsNothing);
 
@@ -401,7 +403,10 @@ void main() {
       account.switchAccount('first-account');
       await tester.pump();
     });
-    await _waitForIo(tester, () => find.text('Библиотека').evaluate().isNotEmpty);
+    await _waitForIo(
+      tester,
+      () => find.text('Библиотека').evaluate().isNotEmpty,
+    );
     expect(find.text('Станционный архив'), findsOneWidget);
     expect(platform.activeSlot['runId'], saved['runId']);
     expect(platform.activeSlot['head'], saved['head']);
@@ -913,6 +918,85 @@ void main() {
       expect(find.text('Библиотека'), findsOneWidget);
       expect(find.text('Станционный архив'), findsOneWidget);
       expect(platform.state, before);
+    },
+  );
+
+  testWidgets(
+    'hiding the only book survives restart and reimport keeps progress',
+    (tester) async {
+      final demoBytes = File('assets/station.oxibook').readAsBytesSync();
+      final demoTitle = BookCodec.readBook(demoBytes).title;
+      final platform = _Platform();
+      await _launch(tester, platform);
+      await _tap(tester, 'Продолжить →');
+      await _tap(tester, 'Осмотреть архив →');
+      await _waitForIo(
+        tester,
+        () =>
+            platform.state != null &&
+            (platform.activeSlot['events'] as List).length == 2,
+      );
+      final previous = platform.activeSlot;
+      await _showPanels(tester);
+      await _tap(tester, 'Полка');
+
+      final bookTile = find.widgetWithText(ListTile, demoTitle);
+      await tester.ensureVisible(bookTile);
+      await tester.longPress(bookTile);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Убрать с полки');
+      await _waitForIo(
+        tester,
+        () => (jsonDecode(platform.state!) as Map).containsKey('hiddenBooks'),
+      );
+      expect(find.text('На полке пока нет книг.'), findsOneWidget);
+      expect(find.text('Продолжить →'), findsNothing);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Чтение'))
+            .onPressed,
+        isNull,
+      );
+      expect(platform.activeSlot['events'], previous['events']);
+      expect(platform.slots, hasLength(1));
+
+      final slot = platform.slots.single;
+      final link = Uri(
+        scheme: 'oxwald-ibook',
+        host: 'open',
+        pathSegments: ['book', slot['book'] as String],
+        queryParameters: {
+          'revision': slot['revision'] as String,
+          'run': previous['runId'] as String,
+        },
+      );
+      platform.externalOpens.add({
+        'id': '00000000-0000-4000-8000-000000000075',
+        'link': link.toString(),
+      });
+      await tester.pumpWidget(const SizedBox());
+      await _launch(tester, platform);
+      expect(find.text('На полке пока нет книг.'), findsOneWidget);
+      expect(find.byKey(const Key('reading-text')), findsNothing);
+
+      platform.picked = {'name': 'station.oxibook', 'bytes': demoBytes};
+      await _tap(tester, 'Добавить в библиотеку');
+      await _waitForIo(
+        tester,
+        () => find.text('Добавить').evaluate().isNotEmpty,
+      );
+      await _tap(tester, 'Добавить');
+      await _tap(tester, 'Продолжить →');
+      await _waitForIo(
+        tester,
+        () => platform.activeSlot['runId'] == previous['runId'],
+      );
+      expect(platform.activeSlot['events'], previous['events']);
+      expect(platform.slots, hasLength(1));
+      expect(
+        (jsonDecode(platform.state!) as Map).containsKey('hiddenBooks'),
+        isFalse,
+      );
     },
   );
 

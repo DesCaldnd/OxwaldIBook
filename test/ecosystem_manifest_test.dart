@@ -10,6 +10,34 @@ import 'package:oxwaldibook/ecosystem/reader_pulse.dart';
 import 'package:xml/xml.dart';
 
 void main() {
+  test('Android credentials are associated with the canonical Pass site', () {
+    const ns = 'http://schemas.android.com/apk/res/android';
+    final manifest = XmlDocument.parse(
+      File('android/app/src/main/AndroidManifest.xml').readAsStringSync(),
+    );
+    final metadata = manifest.rootElement
+        .getElement('application')!
+        .findElements('meta-data')
+        .singleWhere(
+          (node) =>
+              node.getAttribute('name', namespace: ns) == 'asset_statements',
+        );
+    expect(
+      metadata.getAttribute('resource', namespace: ns),
+      '@string/asset_statements',
+    );
+
+    final include = XmlDocument.parse(
+      File('android/app/src/main/res/values/asset_statements.xml')
+          .readAsStringSync(),
+    ).rootElement.findElements('string').single;
+    expect(include.getAttribute('name'), 'asset_statements');
+    expect(include.getAttribute('translatable'), 'false');
+    expect(jsonDecode(include.innerText.replaceAll(r'\"', '"')), [
+      {'include': 'https://oxwald.ru/.well-known/assetlinks.json'},
+    ]);
+  });
+
   test(
     'Pass catalog manifest, Android filters, SDK action and Pulse keys agree',
     () {

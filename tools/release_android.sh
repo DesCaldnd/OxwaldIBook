@@ -8,7 +8,7 @@ fi
 
 stage=$1
 dist=$2
-release=$(bash tools/android_release_version.sh)
+release=$(python -B tools/publish_github_release.py version)
 read -r version build <<< "$release"
 url="https://github.com/DesCaldnd/OxwaldIBook/releases/download/v$version/OxwaldIBook-android.apk"
 

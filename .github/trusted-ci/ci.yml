@@ -73,6 +73,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/android-toolchain
         if: inputs.source_checks
+        with:
+          apk-verifier-only: ${{ inputs.resume_run_id != '' && 'true' || 'false' }}
       - name: Verify author skill and Android reader
         if: inputs.source_checks && inputs.resume_run_id == ''
         env:
@@ -91,23 +93,17 @@ jobs:
         if: inputs.source_checks && inputs.resume_run_id == ''
         env:
           RELEASE_MODE: ${{ inputs.release_mode }}
-          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
         run: |
-          flags=()
           if [[ $RELEASE_MODE != none ]]; then
-            bash tools/android_release_version.sh
-            test -n "$OXWALD_RELEASE_PUBLIC_KEY" || {
-              echo 'Set OXWALD_RELEASE_PUBLIC_KEY before building a release.' >&2
-              exit 1
-            }
-            flags+=("--dart-define=OXWALD_RELEASE_PUBLIC_KEY=$OXWALD_RELEASE_PUBLIC_KEY")
+            python -B tools/publish_github_release.py version
           fi
-          flutter build apk --release --no-pub "${flags[@]}"
+          flutter build apk --release --no-pub
       - name: Sign and verify APK using the original certificate
         if: inputs.source_checks && inputs.resume_run_id == '' && (inputs.sign_apk || inputs.release_mode != 'none')
         env:
           IBOOK_KEYSTORE_BASE64: ${{ secrets.IBOOK_RELEASE_KEYSTORE_BASE64 }}
           IBOOK_STORE_PASSWORD: ${{ secrets.IBOOK_RELEASE_STORE_PASSWORD }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           set -o pipefail
           test -n "$IBOOK_KEYSTORE_BASE64" && test -n "$IBOOK_STORE_PASSWORD" ||
@@ -124,22 +120,22 @@ jobs:
           "$apksigner" sign --ks-type PKCS12 --ks "$keystore" \
             --ks-pass env:IBOOK_STORE_PASSWORD --v4-signing-enabled false \
             --out "$dist/$filename" build/app/outputs/flutter-apk/app-release.apk
-          unset IBOOK_STORE_PASSWORD
           "$apksigner" verify --print-certs "$dist/$filename" |
             grep -Fx 'Signer #1 certificate SHA-256 digest: 99167af34c5994925f657e7578d4be859fd19d31c14defcb516e99bc3b002f30'
           (cd "$dist" && sha256sum "$filename" > SHA256SUMS)
+          if [[ $RELEASE_MODE != none ]]; then
+            java tools/AndroidReleaseSignature.java sign "$keystore" "$dist/$filename" "$dist/$filename.sig"
+          fi
+          unset IBOOK_STORE_PASSWORD
       - name: Prepare release files
         if: inputs.release_mode != 'none' && inputs.resume_run_id == ''
-        env:
-          OXWALD_RELEASE_SIGNING_SEED: ${{ secrets.OXWALD_RELEASE_SIGNING_SEED }}
-          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
         run: |
           dist="$RUNNER_TEMP/ibook-signed"
-          release=$(bash tools/android_release_version.sh)
+          release=$(python -B tools/publish_github_release.py version)
           read -r version build <<< "$release"
-          bash tools/verify_android_release.sh "$dist/OxwaldIBook-android.apk" "$version" "$build"
+          python -B tools/publish_github_release.py verify-apk "$dist/OxwaldIBook-android.apk" "$version" "$build"
           git rev-parse --verify HEAD > "$dist/SOURCE_COMMIT"
-          dart run tools/release.dart sign "$dist"
+          dart run tools/release.dart verify "$dist"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: inputs.release_mode != 'none' && inputs.resume_run_id == ''
         with:
@@ -158,21 +154,18 @@ jobs:
       - name: Check release registration access
         if: inputs.release_mode == 'publish'
         env:
-          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
           OXWALD_PASS_RELEASE_TOKEN: ${{ secrets.OXWALD_PASS_RELEASE_TOKEN }}
         run: bash tools/release_android.sh preflight "$RUNNER_TEMP/ibook-signed"
       - name: Publish confirmed GitHub release
         if: inputs.release_mode == 'publish'
         env:
           GH_TOKEN: ${{ secrets.OXWALDIBOOK_GITHUB_RELEASE_TOKEN }}
-          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
         run: |
           test -n "$GH_TOKEN" || { echo 'GitHub release token is missing.' >&2; exit 1; }
-          bash tools/publish_github_release.sh "$RUNNER_TEMP/ibook-signed"
+          python -B tools/publish_github_release.py publish "$RUNNER_TEMP/ibook-signed"
       - name: Register release with OxwaldPass and verify discovery
         if: inputs.release_mode == 'publish'
         env:
-          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
           OXWALD_PASS_RELEASE_TOKEN: ${{ secrets.OXWALD_PASS_RELEASE_TOKEN }}
         run: bash tools/release_android.sh publish "$RUNNER_TEMP/ibook-signed"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

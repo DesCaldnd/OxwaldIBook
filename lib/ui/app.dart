@@ -124,6 +124,7 @@ class _Shell extends StatefulWidget {
 
 class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   final _books = <Book>[];
+  final _hiddenBooks = <BookKey>{};
   final _runs = <ReadingRun>[];
   final _positions = <String, ReadingAnchor>{};
   final _externalImports = <String>{};
@@ -207,6 +208,9 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         _books
           ..clear()
           ..addAll(snapshot.books);
+        _hiddenBooks
+          ..clear()
+          ..addAll(snapshot.hiddenBooks);
         _runs
           ..clear()
           ..addAll(runs);
@@ -225,6 +229,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         _loading = false;
         _loadFailed = false;
       });
+      _ecosystem?.setHiddenBooks(snapshot.hiddenBooks);
       await ReaderPlatform.setOrientation(_settings.orientation);
       _applyWindow();
       _vaultUi.committed = snapshot;
@@ -264,12 +269,14 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
           positions: Map.of(_positions),
           settings: _settings.toJson(),
           externalImports: Set.of(_externalImports),
+          hiddenBooks: Set.of(_hiddenBooks),
           active: _run.id,
           legacy: false,
         );
         await _store.save(snapshot);
         commit?.complete();
         _vaultUi.committed = snapshot;
+        _ecosystem?.setHiddenBooks(snapshot.hiddenBooks);
         if (_externalAwaitingCommit && !_drainingExternalOpens) {
           _externalAwaitingCommit = false;
           _externalOpenAvailable();
@@ -298,8 +305,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   void _applyWindow() {
     final reading = _foreground && _page == _Page.reader;
     _ecosystem?.setReading(reading);
-    if (reading)
-      _ecosystem?.observeRun(_run, _jump ?? _withPosition(_run).anchor);
+    if (reading) _observeRun(_run, _jump ?? _withPosition(_run).anchor);
     final immersive = _page == _Page.reader && !_panels;
     unawaited(ReaderPlatform.setImmersive(immersive));
     unawaited(
@@ -318,9 +324,12 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         (old.offset - anchor.offset).abs() < .001)
       return;
     _positions[_run.id] = anchor;
-    _ecosystem?.observeRun(_run, anchor);
+    _observeRun(_run, anchor);
     _scheduleSave();
   }
+
+  void _observeRun(ReadingRun run, ReadingAnchor anchor) =>
+      _ecosystem?.observeRun(run, anchor, shareActivity: _isOnShelf(run.book));
 
   void _go(_Page page, {ReadingAnchor? jump}) {
     if (_page != page) ScaffoldMessenger.of(context).clearSnackBars();
@@ -380,7 +389,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       _positions.remove(run.id);
       _jump = jump;
     });
-    _ecosystem?.observeRun(run, jump ?? run.anchor);
+    _observeRun(run, jump ?? run.anchor);
     _persist();
   }
 
@@ -581,7 +590,12 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         minimumSize: const Size.fromHeight(44),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
-      onPressed: () => _go(item.$1),
+      onPressed: item.$1 != _Page.reader || _isOnShelf(_run.book)
+          ? () => _go(item.$1)
+          : switch (_shelfFeatured) {
+              final book? => () => _readShelfBook(book),
+              null => null,
+            },
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
