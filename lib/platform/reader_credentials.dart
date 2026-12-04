@@ -11,6 +11,7 @@ enum ReaderCredentialIssue {
   invalidRequest,
   emptyAssertion,
   invalidUserHandle,
+  credentialMismatch,
   notAuthenticated,
   timedOut,
   syncUnavailable,
@@ -79,7 +80,7 @@ class ReaderCredentials {
       }
       final json = result.toJson();
       // Android's JSONObject.optString may represent a JSON null as "null".
-      if (result.userHandle == 'null') {
+      if (result.userHandle.isEmpty || result.userHandle == 'null') {
         (json['response'] as Map<String, dynamic>).remove('userHandle');
       }
       return json;

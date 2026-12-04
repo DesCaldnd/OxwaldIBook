@@ -500,7 +500,7 @@ void main() {
   });
 
   testWidgets(
-    'Pass requires a UUID handle with and without a typed login',
+    'discoverable and older Pass options require a UUID even with typed login',
     (tester) async {
       final transport = _SavedPasskeyAuth(
         issuer: issuer,
@@ -525,7 +525,10 @@ void main() {
       ]) {
         credentials.userHandle = handle;
         await account.signInWithPasskey(identifier: identifier);
-        expect(account.error, contains('Выберите другой ключ или войдите с паролем'));
+        expect(
+          account.error,
+          contains('Выберите другой ключ или войдите с паролем'),
+        );
         expect(transport.identifier, identifier);
         expect(transport.approvals, 0);
       }
@@ -548,6 +551,51 @@ void main() {
       expect(transport.polls, 2);
       expect(account.error, 'OxwaldPass не завершил выдачу сеанса');
       expect(account.passkeyStage, isNull);
+    },
+  );
+
+  testWidgets(
+    'named ceremony allows a missing handle only for an offered credential',
+    (tester) async {
+      final transport = _SavedPasskeyAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      )..allowedCredentials = ['aWQ='];
+      final credentials = _ReturnedCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+
+      credentials.rawId = 'bm90LW9mZmVyZWQ';
+      await account.signInWithPasskey(identifier: 'reader@example.test');
+      expect(account.error, contains('Выбранный ключ не подходит'));
+      expect(transport.approvals, 0);
+
+      credentials.rawId = 'aWQ';
+      await account.signInWithPasskey();
+      expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
+      expect(transport.approvals, 0);
+
+      credentials.userHandle = 'dXNlcg';
+      await account.signInWithPasskey(identifier: 'reader@example.test');
+      expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
+      expect(transport.approvals, 0);
+
+      credentials.userHandle = null;
+      final signIn = account.signInWithPasskey(
+        identifier: 'reader@example.test',
+      );
+      await tester.pump();
+      expect(transport.approvals, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      account.cancelSignIn();
+      await tester.pump(const Duration(seconds: 5));
+      await signIn;
     },
   );
 }
@@ -578,6 +626,7 @@ final class _ReturnedCredential extends ReaderCredentials {
   _ReturnedCredential({required super.relyingPartyId});
 
   String? userHandle;
+  String rawId = 'aWQ';
 
   @override
   bool get supported => true;
@@ -588,6 +637,7 @@ final class _ReturnedCredential extends ReaderCredentials {
     required bool immediatelyAvailable,
   }) async => {
     'id': 'test-credential',
+    'rawId': rawId,
     'response': {
       'authenticatorData': 'dGVzdA',
       if (userHandle case final handle?) 'userHandle': handle,
@@ -606,6 +656,7 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
   int approvals = 0;
   int polls = 0;
   String? identifier;
+  List<String> allowedCredentials = const [];
 
   @override
   Future<ReaderDeviceGrant> authorizeDevice() async {
@@ -629,6 +680,10 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
       'rpId': issuer.host,
       'challenge': 'example',
       'userVerification': 'required',
+      if (allowedCredentials.isNotEmpty)
+        'allowCredentials': [
+          for (final id in allowedCredentials) {'id': id, 'type': 'public-key'},
+        ],
     });
   }
 

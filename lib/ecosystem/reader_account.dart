@@ -103,6 +103,7 @@ class ReaderAccount extends ChangeNotifier {
   static const _reconnectInterval = Duration(seconds: 30);
   // Pass uses a 16-byte account UUID as the WebAuthn user handle.
   static final _deviceUserHandle = RegExp(r'^[A-Za-z0-9_-]{22}(?:==)?$');
+  static final _base64UrlCredential = RegExp(r'^[A-Za-z0-9_-]+={0,2}$');
 
   static PassReaderAuth _defaultAuth(SecureStorage storage) {
     final issuer = Uri.parse(
@@ -263,9 +264,34 @@ class ReaderAccount extends ChangeNotifier {
       if (_current(operation)) _credentialPrompt = false;
     }
     if (!_current(operation)) return;
+    final offered = challenge.publicKey['allowCredentials'];
+    final namedCredentials =
+        login?.isNotEmpty == true && offered is List && offered.isNotEmpty
+        ? offered
+        : null;
+    if (namedCredentials != null) {
+      final selected = _canonicalCredentialId(assertion['rawId']);
+      if (selected == null ||
+          !namedCredentials.any(
+            (option) =>
+                option is Map &&
+                option['type'] == 'public-key' &&
+                _canonicalCredentialId(option['id']) == selected,
+          )) {
+        throw const ReaderCredentialException(
+          ReaderCredentialIssue.credentialMismatch,
+        );
+      }
+    }
     final response = assertion['response'];
-    final userHandle = response is Map ? response['userHandle'] : null;
-    if (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle)) {
+    if (response is! Map) {
+      throw const ReaderCredentialException(ReaderCredentialIssue.emptyAssertion);
+    }
+    final userHandle = response['userHandle'];
+    final handleMissing = userHandle == null || userHandle == '';
+    if ((handleMissing && namedCredentials == null) ||
+        (!handleMissing &&
+            (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle)))) {
       throw const ReaderCredentialException(
         ReaderCredentialIssue.invalidUserHandle,
       );
@@ -276,6 +302,19 @@ class ReaderAccount extends ChangeNotifier {
     _showPasskeyStage(ReaderPasskeyStage.waitingForToken);
     await _waitForApproval(grant, operation);
   }, quietlyIfNoCredential: immediatelyAvailable);
+
+  static String? _canonicalCredentialId(Object? value) {
+    if (value is! String ||
+        value.length > 4096 ||
+        !_base64UrlCredential.hasMatch(value)) {
+      return null;
+    }
+    try {
+      return base64UrlEncode(base64Url.decode(base64Url.normalize(value)));
+    } on FormatException {
+      return null;
+    }
+  }
 
   Future<void> signInWithPassword(
     String identifier,
@@ -368,6 +407,8 @@ class ReaderAccount extends ChangeNotifier {
             issue: ReaderCredentialIssue.invalidUserHandle,
           ) =>
             'Ключ не вернул идентификатор аккаунта OxwaldPass. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.credentialMismatch) =>
+            'Выбранный ключ не подходит для указанного аккаунта. Проверьте логин или войдите с паролем',
           ReaderCredentialException(
             issue: ReaderCredentialIssue.notAuthenticated,
           ) =>
