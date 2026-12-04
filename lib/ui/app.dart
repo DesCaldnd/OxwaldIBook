@@ -14,9 +14,11 @@ import '../ecosystem/reader_account.dart';
 import '../ecosystem/reader_activity.dart';
 import '../ecosystem/reader_ecosystem_tasks.dart';
 import '../ecosystem/reader_identity.dart';
+import '../ecosystem/reader_pulse_history.dart';
 import '../ecosystem/reader_update.dart';
 import '../ecosystem/reader_vault.dart';
 import '../platform/reader_platform.dart';
+import 'reader_account_page.dart';
 import 'reader_login.dart';
 import 'reader_store.dart';
 import 'reader_view.dart';
@@ -30,7 +32,17 @@ part 'ecosystem_reading.dart';
 part 'story_context.dart';
 part 'transfer.dart';
 
-enum _Page { library, book, reader, journal, map, saves, settings, cheat }
+enum _Page {
+  library,
+  book,
+  reader,
+  journal,
+  map,
+  saves,
+  account,
+  settings,
+  cheat,
+}
 
 class OxwaldIBookApp extends StatelessWidget {
   const OxwaldIBookApp({super.key, required ReaderAccount account})
@@ -531,6 +543,8 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       (_Page.reader, Icons.chrome_reader_mode_outlined, 'Чтение'),
       (_Page.journal, Icons.list_alt_outlined, 'Журнал'),
       (_Page.saves, Icons.bookmarks_outlined, 'Сохранения'),
+      if (widget.account != null)
+        (_Page.account, Icons.account_circle_outlined, 'Аккаунт'),
     ];
     return Material(
       color: const Color(0xff131929),

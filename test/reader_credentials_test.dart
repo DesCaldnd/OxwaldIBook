@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oxwaldibook/platform/reader_credentials.dart';
 import 'package:passkeys/types.dart';
@@ -5,6 +6,8 @@ import 'package:passkeys/types.dart';
 class _Authenticator implements PasskeyAuthenticatorInterface {
   AuthenticateRequestType? lastRequest;
   Exception? error;
+  String userHandle = 'dXNlcg';
+  String signature = 'c2ln';
 
   @override
   Future<AuthenticateResponseType> authenticate(
@@ -12,13 +15,13 @@ class _Authenticator implements PasskeyAuthenticatorInterface {
   ) async {
     lastRequest = request;
     if (error case final failure?) throw failure;
-    return const AuthenticateResponseType(
+    return AuthenticateResponseType(
       id: 'aWQ',
       rawId: 'aWQ',
       clientDataJSON: 'Y2xpZW50',
       authenticatorData: 'YXV0aA',
-      signature: 'c2ln',
-      userHandle: 'dXNlcg',
+      signature: signature,
+      userHandle: userHandle,
     );
   }
 
@@ -70,6 +73,30 @@ void main() {
     },
   );
 
+  test('omits Android null handles and rejects an empty assertion', () async {
+    final authenticator = _Authenticator()..userHandle = 'null';
+    final credentials = ReaderCredentials(
+      relyingPartyId: 'oxwald.ru',
+      authenticator: authenticator,
+    );
+    final assertion = await credentials.assertion(
+      options,
+      immediatelyAvailable: false,
+    );
+    expect(assertion['response'], isNot(contains('userHandle')));
+    authenticator.signature = '';
+    await expectLater(
+      credentials.assertion(options, immediatelyAvailable: false),
+      throwsA(
+        isA<ReaderCredentialException>().having(
+          (error) => error.issue,
+          'issue',
+          ReaderCredentialIssue.emptyAssertion,
+        ),
+      ),
+    );
+  });
+
   test('rejects a foreign relying party before invoking Android', () async {
     final authenticator = _Authenticator();
     final credentials = ReaderCredentials(
@@ -93,7 +120,7 @@ void main() {
   });
 
   test(
-    'reports cancellation and missing saved credentials independently',
+    'reports cancellation and provider failures without raw platform errors',
     () async {
       final authenticator = _Authenticator();
       final credentials = ReaderCredentials(
@@ -102,21 +129,50 @@ void main() {
       );
       for (final (error, issue) in [
         (PasskeyAuthCancelledException(), ReaderCredentialIssue.cancelled),
+        (
+          CredentialNotAuthenticatedException('private platform detail'),
+          ReaderCredentialIssue.notAuthenticated,
+        ),
         (NoCredentialsAvailableException(), ReaderCredentialIssue.unavailable),
         (
           DomainNotAssociatedException(null),
           ReaderCredentialIssue.notConfigured,
+        ),
+        (
+          TimeoutException('private platform detail'),
+          ReaderCredentialIssue.timedOut,
+        ),
+        (
+          SyncAccountNotAvailableException(),
+          ReaderCredentialIssue.syncUnavailable,
+        ),
+        (
+          PlatformException(
+            code: 'android-sync-account-not-available',
+            message: 'private platform detail',
+          ),
+          ReaderCredentialIssue.syncUnavailable,
+        ),
+        (
+          UnhandledAuthenticatorException(
+            'android-unhandled: test',
+            'private platform detail',
+            null,
+          ),
+          ReaderCredentialIssue.providerFailure,
         ),
       ]) {
         authenticator.error = error;
         await expectLater(
           credentials.assertion(options, immediatelyAvailable: false),
           throwsA(
-            isA<ReaderCredentialException>().having(
-              (error) => error.issue,
-              'issue',
-              issue,
-            ),
+            isA<ReaderCredentialException>()
+                .having((error) => error.issue, 'issue', issue)
+                .having(
+                  (error) => error.toString(),
+                  'message',
+                  isNot(contains('private platform detail')),
+                ),
           ),
         );
       }

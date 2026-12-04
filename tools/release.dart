@@ -12,9 +12,7 @@ const signatureName = '$readerApkName.sig';
 
 Future<void> main(List<String> args) async {
   try {
-    if (args.length == 1 && args[0] == 'preflight') {
-      await checkPublishAccess(_requiredVariable('OXWALD_PASS_RELEASE_TOKEN'));
-    } else if (args.length == 2 && (args[0] == 'sign' || args[0] == 'verify')) {
+    if (args.length == 2 && (args[0] == 'sign' || args[0] == 'verify')) {
       final directory = Directory(args[1]);
       if (args[0] == 'sign') {
         await signRelease(
@@ -28,7 +26,8 @@ Future<void> main(List<String> args) async {
           _keyFromEnvironment('OXWALD_RELEASE_PUBLIC_KEY'),
         );
       }
-    } else if (args.length == 5 && args[0] == 'publish') {
+    } else if (args.length == 5 &&
+        (args[0] == 'preflight' || args[0] == 'publish')) {
       final release = await verifiedMetadata(
         Directory(args[1]),
         _keyFromEnvironment('OXWALD_RELEASE_PUBLIC_KEY'),
@@ -36,14 +35,18 @@ Future<void> main(List<String> args) async {
         buildNumber: int.parse(args[3]),
         downloadUrl: Uri.parse(args[4]),
       );
-      await publishRelease(
-        release,
-        _requiredVariable('OXWALD_PASS_RELEASE_TOKEN'),
-      );
+      await _useAppsService(_requiredVariable('OXWALD_PASS_RELEASE_TOKEN'), (
+        service,
+      ) async {
+        final registered = await checkPublishAccess(service, release);
+        if (args[0] == 'publish' && !registered) {
+          await publishRelease(service, release);
+        }
+      });
     } else {
       throw const FormatException(
-        'Use release.dart preflight, sign|verify <directory> or '
-        'publish <directory> <version> <build-number> <download-url>.',
+        'Use release.dart sign|verify <directory> or '
+        'preflight|publish <directory> <version> <build-number> <download-url>.',
       );
     }
   } on GrpcError catch (error) {
@@ -99,7 +102,7 @@ Future<AppRelease> verifiedMetadata(
   required Uri downloadUrl,
 }) async {
   if (!validReaderReleaseVersion(version) ||
-      buildNumber <= 2 ||
+      buildNumber <= 3 ||
       buildNumber > 2100000000 ||
       downloadUrl.toString() != readerReleaseUrl(version)) {
     throw const FormatException(
@@ -118,44 +121,63 @@ Future<AppRelease> verifiedMetadata(
   );
 }
 
-Future<void> checkPublishAccess(String token) =>
-    _useAppsService(token, (service) async {
-      final entry = await service.getAppManifest(
-        GetAppManifestRequest(appId: readerAppId),
-      );
-      if (entry.manifest.appId != readerAppId ||
-          entry.manifest.tier != AppTier.APP_TIER_ECOSYSTEM) {
-        throw const FormatException(
-          'OxwaldIBook must be registered as an ecosystem app.',
-        );
-      }
-      await service.checkUpdates(CheckUpdatesRequest());
-    });
+Future<bool> checkPublishAccess(
+  AppsServiceClient service,
+  AppRelease release,
+) async {
+  final entry = await service.getAppManifest(
+    GetAppManifestRequest(appId: readerAppId),
+  );
+  if (entry.manifest.appId != readerAppId ||
+      entry.manifest.tier != AppTier.APP_TIER_ECOSYSTEM ||
+      entry.manifest.androidPackage != readerAndroidPackage ||
+      !entry.manifest.platforms.contains(release.platform)) {
+    throw const FormatException(
+      'Register the full OxwaldIBook ecosystem manifest before publishing.',
+    );
+  }
+  final updates = await _discoverRelease(service, release);
+  if (updates.isEmpty) return false;
+  if (updates.length == 1 && _matches(updates.single, release)) return true;
+  throw const FormatException(
+    'OxwaldPass already offers a different APK at this build number or newer.',
+  );
+}
 
-Future<void> publishRelease(AppRelease release, String token) =>
-    _useAppsService(token, (service) async {
-      try {
-        await service.publishRelease(PublishReleaseRequest(release: release));
-      } on GrpcError catch (error) {
-        if (error.code != StatusCode.alreadyExists) rethrow;
-        final result = await service.checkUpdates(
-          CheckUpdatesRequest(
-            installed: [
-              InstalledAppVersion(
-                appId: release.appId,
-                platform: release.platform,
-                currentBuildNumber: release.buildNumber - Int64.ONE,
-              ),
-            ],
-          ),
-        );
-        if (!result.availableUpdates.any(
-          (existing) => _matches(existing, release),
-        )) {
-          rethrow;
-        }
-      }
-    });
+Future<void> publishRelease(
+  AppsServiceClient service,
+  AppRelease release,
+) async {
+  try {
+    await service.publishRelease(PublishReleaseRequest(release: release));
+  } on GrpcError catch (error) {
+    if (error.code != StatusCode.alreadyExists) rethrow;
+  }
+  final updates = await _discoverRelease(service, release);
+  if (updates.length != 1 || !_matches(updates.single, release)) {
+    throw const FormatException(
+      'OxwaldPass CheckUpdates did not return this exact Android release.',
+    );
+  }
+}
+
+Future<List<AppRelease>> _discoverRelease(
+  AppsServiceClient service,
+  AppRelease release,
+) async {
+  final result = await service.checkUpdates(
+    CheckUpdatesRequest(
+      installed: [
+        InstalledAppVersion(
+          appId: release.appId,
+          platform: release.platform,
+          currentBuildNumber: release.buildNumber - Int64.ONE,
+        ),
+      ],
+    ),
+  );
+  return result.availableUpdates;
+}
 
 Future<void> _useAppsService(
   String token,

@@ -1,0 +1,193 @@
+name: Trusted Android CI
+on:
+  workflow_dispatch:
+    inputs:
+      source_checks:
+        description: Run checks against the reviewed OxwaldIBook default branch
+        type: boolean
+        default: true
+      sign_apk:
+        description: Sign a QA build with the original project key
+        type: boolean
+        default: false
+      release_mode:
+        description: Package or publish a stable release from reviewed main
+        type: choice
+        options: [none, package, publish]
+        default: none
+      resume_run_id:
+        description: Source run ID of an existing release artifact (publish only)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: oxwaldibook-android
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Trusted Android checks
+    if: >-
+      ${{ github.repository == 'DesCaldnd/OxwaldIBookCI' &&
+          github.event.repository.private &&
+          github.ref == 'refs/heads/main' &&
+          github.actor == 'DesCaldnd' &&
+          github.triggering_actor == 'DesCaldnd' }}
+    runs-on: oxwaldibook-k3s
+    timeout-minutes: 60
+    steps:
+      - name: Confirm scoped Linux runner and release inputs
+        env:
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          SOURCE_CHECKS: ${{ inputs.source_checks }}
+          RELEASE_ENABLED: ${{ vars.OXWALD_RELEASE_ENABLED }}
+          RESUME_RUN: ${{ inputs.resume_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$RUNNER_OS" = Linux && test -n "$RUNNER_NAME"
+          printf 'GRADLE_USER_HOME=%s\n' "$RUNNER_TEMP/ibook-gradle" >> "$GITHUB_ENV"
+          if [[ $RELEASE_MODE != none && $SOURCE_CHECKS != true ]]; then
+            echo 'Release mode requires reviewed source.' >&2
+            exit 1
+          fi
+          if [[ $RELEASE_MODE == publish && $RELEASE_ENABLED != true ]]; then
+            echo 'Enable OXWALD_RELEASE_ENABLED for public publication.' >&2
+            exit 1
+          fi
+          if [[ -n $RESUME_RUN ]]; then
+            [[ $RELEASE_MODE == publish && $RESUME_RUN =~ ^[1-9][0-9]{0,17}$ ]]
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN" \
+              --jq '[.path,.head_branch,.event,.actor.login,.status] | join(" ")')
+            [[ $run == '.github/workflows/ci.yml main workflow_dispatch DesCaldnd completed' ]]
+          fi
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        if: inputs.source_checks
+        with:
+          repository: DesCaldnd/OxwaldIBook
+          ref: refs/heads/main
+          ssh-key: ${{ secrets.OXWALDIBOOK_SOURCE_READ_KEY }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+        if: inputs.source_checks
+      - name: Verify author skill and Android reader
+        if: inputs.source_checks && inputs.resume_run_id == ''
+        env:
+          OXIBOOK_PYTHON: python3
+        run: |
+          python -B -m unittest discover -s test -p 'test_*.py'
+          flutter analyze --no-pub
+          flutter test --no-pub --exclude-tags=windows-golden
+      - name: Verify the Gradle distribution before building
+        if: inputs.source_checks && inputs.resume_run_id == ''
+        run: |
+          if [[ -f tools/prepare_android_gradle.sh ]]; then
+            bash tools/prepare_android_gradle.sh
+          fi
+      - name: Build unsigned APK
+        if: inputs.source_checks && inputs.resume_run_id == ''
+        env:
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
+        run: |
+          flags=()
+          if [[ $RELEASE_MODE != none ]]; then
+            bash tools/android_release_version.sh
+            test -n "$OXWALD_RELEASE_PUBLIC_KEY" || {
+              echo 'Set OXWALD_RELEASE_PUBLIC_KEY before building a release.' >&2
+              exit 1
+            }
+            flags+=("--dart-define=OXWALD_RELEASE_PUBLIC_KEY=$OXWALD_RELEASE_PUBLIC_KEY")
+          fi
+          flutter build apk --release --no-pub "${flags[@]}"
+      - name: Sign and verify APK using the original certificate
+        if: inputs.source_checks && inputs.resume_run_id == '' && (inputs.sign_apk || inputs.release_mode != 'none')
+        env:
+          IBOOK_KEYSTORE_BASE64: ${{ secrets.IBOOK_RELEASE_KEYSTORE_BASE64 }}
+          IBOOK_STORE_PASSWORD: ${{ secrets.IBOOK_RELEASE_STORE_PASSWORD }}
+        run: |
+          set -o pipefail
+          test -n "$IBOOK_KEYSTORE_BASE64" && test -n "$IBOOK_STORE_PASSWORD" ||
+            { echo 'Private APK signing inputs are missing.' >&2; exit 1; }
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/ibook-original.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$IBOOK_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset IBOOK_KEYSTORE_BASE64
+          dist="$RUNNER_TEMP/ibook-signed"
+          mkdir -p "$dist"
+          filename=OxwaldIBook-android.apk
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$apksigner" sign --ks-type PKCS12 --ks "$keystore" \
+            --ks-pass env:IBOOK_STORE_PASSWORD --v4-signing-enabled false \
+            --out "$dist/$filename" build/app/outputs/flutter-apk/app-release.apk
+          unset IBOOK_STORE_PASSWORD
+          "$apksigner" verify --print-certs "$dist/$filename" |
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 99167af34c5994925f657e7578d4be859fd19d31c14defcb516e99bc3b002f30'
+          (cd "$dist" && sha256sum "$filename" > SHA256SUMS)
+      - name: Prepare release files
+        if: inputs.release_mode != 'none' && inputs.resume_run_id == ''
+        env:
+          OXWALD_RELEASE_SIGNING_SEED: ${{ secrets.OXWALD_RELEASE_SIGNING_SEED }}
+          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
+        run: |
+          dist="$RUNNER_TEMP/ibook-signed"
+          release=$(bash tools/android_release_version.sh)
+          read -r version build <<< "$release"
+          bash tools/verify_android_release.sh "$dist/OxwaldIBook-android.apk" "$version" "$build"
+          git rev-parse --verify HEAD > "$dist/SOURCE_COMMIT"
+          dart run tools/release.dart sign "$dist"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: inputs.release_mode != 'none' && inputs.resume_run_id == ''
+        with:
+          name: trusted-release-android
+          path: ${{ runner.temp }}/ibook-signed/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.release_mode == 'publish' && inputs.resume_run_id != ''
+        with:
+          name: trusted-release-android
+          path: ${{ runner.temp }}/ibook-signed/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Check release registration access
+        if: inputs.release_mode == 'publish'
+        env:
+          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
+          OXWALD_PASS_RELEASE_TOKEN: ${{ secrets.OXWALD_PASS_RELEASE_TOKEN }}
+        run: bash tools/release_android.sh preflight "$RUNNER_TEMP/ibook-signed"
+      - name: Publish confirmed GitHub release
+        if: inputs.release_mode == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.OXWALDIBOOK_GITHUB_RELEASE_TOKEN }}
+          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
+        run: |
+          test -n "$GH_TOKEN" || { echo 'GitHub release token is missing.' >&2; exit 1; }
+          bash tools/publish_github_release.sh "$RUNNER_TEMP/ibook-signed"
+      - name: Register release with OxwaldPass and verify discovery
+        if: inputs.release_mode == 'publish'
+        env:
+          OXWALD_RELEASE_PUBLIC_KEY: ${{ vars.OXWALD_RELEASE_PUBLIC_KEY }}
+          OXWALD_PASS_RELEASE_TOKEN: ${{ secrets.OXWALD_PASS_RELEASE_TOKEN }}
+        run: bash tools/release_android.sh publish "$RUNNER_TEMP/ibook-signed"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: inputs.source_checks && inputs.release_mode == 'none' && inputs.sign_apk
+        with:
+          name: trusted-signed-android
+          path: ${{ runner.temp }}/ibook-signed/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: inputs.source_checks && inputs.release_mode == 'none' && !inputs.sign_apk
+        with:
+          name: trusted-unsigned-android
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

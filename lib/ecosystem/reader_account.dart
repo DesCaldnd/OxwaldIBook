@@ -15,6 +15,14 @@ import '../platform/reader_credentials.dart';
 import 'pass_reader_auth.dart';
 import 'reader_identity.dart';
 
+enum ReaderPasskeyStage {
+  requesting,
+  choosing,
+  confirming,
+  waitingForToken,
+  openingSession,
+}
+
 class ReaderAccount extends ChangeNotifier {
   ReaderAccount({
     PassReaderAuth? auth,
@@ -60,6 +68,7 @@ class ReaderAccount extends ChangeNotifier {
   bool _automaticCredentialTried = false;
   bool _suppressAutomaticCredential = false;
   bool _credentialPrompt = false;
+  ReaderPasskeyStage? _passkeyStage;
   bool _foreground = false;
   bool _disposed = false;
   int _operation = 0;
@@ -74,6 +83,7 @@ class ReaderAccount extends ChangeNotifier {
   bool get busy => _busy;
   bool get needsTotp => _needsTotp;
   bool get passkeySupported => _credentials.supported;
+  ReaderPasskeyStage? get passkeyStage => _passkeyStage;
   bool get canOfferSavedCredential =>
       !_restoring &&
       !_busy &&
@@ -91,6 +101,8 @@ class ReaderAccount extends ChangeNotifier {
   String get _signedOutKey => '$_sessionKey.explicit_sign_out';
 
   static const _reconnectInterval = Duration(seconds: 30);
+  // Pass uses a 16-byte account UUID as the WebAuthn user handle.
+  static final _deviceUserHandle = RegExp(r'^[A-Za-z0-9_-]{22}(?:==)?$');
 
   static PassReaderAuth _defaultAuth(SecureStorage storage) {
     final issuer = Uri.parse(
@@ -234,10 +246,12 @@ class ReaderAccount extends ChangeNotifier {
     final login = identifier?.trim();
     if (login != null && login.length > 320)
       throw const PassAuthFailure('invalid_credentials');
+    _showPasskeyStage(ReaderPasskeyStage.requesting);
     final grant = await _auth.authorizeDevice();
     if (!_current(operation)) return;
     final challenge = await _auth.beginDevicePasskey(grant, identifier: login);
     if (!_current(operation)) return;
+    _showPasskeyStage(ReaderPasskeyStage.choosing);
     _credentialPrompt = true;
     late final Map<String, dynamic> assertion;
     try {
@@ -249,8 +263,17 @@ class ReaderAccount extends ChangeNotifier {
       if (_current(operation)) _credentialPrompt = false;
     }
     if (!_current(operation)) return;
+    final response = assertion['response'];
+    final userHandle = response is Map ? response['userHandle'] : null;
+    if (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle)) {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.invalidUserHandle,
+      );
+    }
+    _showPasskeyStage(ReaderPasskeyStage.confirming);
     await _auth.approveDeviceWithPasskey(grant, challenge, assertion);
     if (!_current(operation)) return;
+    _showPasskeyStage(ReaderPasskeyStage.waitingForToken);
     await _waitForApproval(grant, operation);
   }, quietlyIfNoCredential: immediatelyAvailable);
 
@@ -313,6 +336,9 @@ class ReaderAccount extends ChangeNotifier {
             'Для входа в приложении нужно обновление сервера OxwaldPass',
           PassAuthFailure(code: 'totp_required') =>
             'Введите код двухфакторной защиты',
+          PassAuthFailure(code: 'invalid_credentials')
+              when _passkeyStage != null =>
+            'OxwaldPass не принял ключ. Проверьте логин или выберите другой ключ',
           PassAuthFailure(code: 'invalid_credentials' || 'invalid_totp') =>
             'Проверьте логин, пароль и код двухфакторной защиты',
           PassAuthFailure(code: 'rate_limited') =>
@@ -320,8 +346,11 @@ class ReaderAccount extends ChangeNotifier {
           PassAuthFailure(code: 'access_denied') => 'Вход отклонён',
           PassAuthFailure(code: 'expired_token') =>
             'Код истёк. Запросите новый',
-          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
+          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled)
+              when quietlyIfNoCredential =>
             null,
+          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
+            'Выбор ключа отменён. Попробуйте ещё раз',
           ReaderCredentialException(issue: ReaderCredentialIssue.unavailable)
               when quietlyIfNoCredential =>
             null,
@@ -331,17 +360,57 @@ class ReaderAccount extends ChangeNotifier {
             issue: ReaderCredentialIssue.notConfigured,
           ) =>
             'OxwaldPass ещё не разрешил этому приложению использовать сохранённые ключи',
-          _ => 'Не удалось войти в OxwaldPass',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.emptyAssertion,
+          ) =>
+            'Android не вернул полный ответ ключа. Попробуйте выбрать ключ ещё раз',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.invalidUserHandle,
+          ) =>
+            'Ключ не вернул идентификатор аккаунта OxwaldPass. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.notAuthenticated,
+          ) =>
+            'Android не завершил проверку для выбранного ключа. Подтвердите её на устройстве или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.timedOut) =>
+            'Время подтверждения ключа в Android истекло. Попробуйте снова или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.syncUnavailable,
+          ) =>
+            'Менеджеру ключей Android не удалось открыть сохранённый ключ. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.providerFailure,
+          ) =>
+            'Менеджер ключей Android не смог использовать выбранный ключ. Выберите другой ключ или войдите с паролем',
+          _ => _passkeyStageError(),
         };
       }
     } finally {
       if (_current(operation)) {
         _grant = null;
+        _passkeyStage = null;
         _busy = false;
         _changed();
       }
     }
   }
+
+  void _showPasskeyStage(ReaderPasskeyStage stage) {
+    _passkeyStage = stage;
+    _changed();
+  }
+
+  String _passkeyStageError() => switch (_passkeyStage) {
+    ReaderPasskeyStage.requesting =>
+      'Не удалось начать проверку ключа в OxwaldPass',
+    ReaderPasskeyStage.choosing => 'Android не подтвердил выбранный ключ',
+    ReaderPasskeyStage.confirming => 'Не удалось подтвердить ключ в OxwaldPass',
+    ReaderPasskeyStage.waitingForToken =>
+      'OxwaldPass не завершил выдачу сеанса',
+    ReaderPasskeyStage.openingSession =>
+      'Не удалось открыть сеанс после подтверждения ключа',
+    null => 'Не удалось войти в OxwaldPass',
+  };
 
   Future<void> _waitForApproval(ReaderDeviceGrant grant, int operation) async {
     var interval = grant.interval;
@@ -350,6 +419,10 @@ class ReaderAccount extends ChangeNotifier {
       if (!_current(operation)) return;
       try {
         final response = await _auth.poll(grant.code);
+        if (!_current(operation)) return;
+        if (_passkeyStage != null) {
+          _showPasskeyStage(ReaderPasskeyStage.openingSession);
+        }
         await _accept(response, operation);
         return;
       } on PassAuthFailure catch (error) {
@@ -363,6 +436,7 @@ class ReaderAccount extends ChangeNotifier {
 
   void cancelSignIn() {
     _operation++;
+    _passkeyStage = null;
     _grant = null;
     _passwordGrant = null;
     _needsTotp = false;

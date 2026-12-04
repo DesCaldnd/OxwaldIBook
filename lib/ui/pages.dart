@@ -7,31 +7,56 @@ extension _Pages on _ShellState {
     _Page.journal => _journalPage(),
     _Page.map => const SizedBox.shrink(),
     _Page.saves => _savesPage(),
-    _Page.settings => _stack([
-      SettingsView(
-        settings: _settings,
-        change: _changeSettings,
-        back: _back,
-        openCheats: _cheats,
-      ),
-      if (widget.account case final account?)
-        OutlinedButton(
-          onPressed: () async {
-            if (await _confirm(
-                  'Выйти из OxwaldPass?',
-                  'Для доступа к сохранениям потребуется снова войти в этот аккаунт.',
-                  'Выйти',
-                ) &&
-                mounted) {
-              await account.signOut();
-            }
-          },
-          child: const Text('Выйти из OxwaldPass'),
-        ),
-    ]),
+    _Page.account => _accountPage(),
+    _Page.settings => SettingsView(
+      settings: _settings,
+      change: _changeSettings,
+      back: _back,
+      openCheats: _cheats,
+    ),
     _Page.cheat => _CheatView(run: _run, apply: _edit, back: _back),
     _Page.reader => const SizedBox.shrink(),
   };
+
+  Widget _accountPage() {
+    final account = widget.account;
+    final userId = account?.userId;
+    if (account == null || userId == null) return const SizedBox.shrink();
+    return ReaderAccountPage(
+      userId: userId,
+      email: account.email,
+      online: account.isOnline,
+      loadTotals: () => ReaderPulseHistory(account.channel, () async {
+        if (!mounted || account.userId != userId) {
+          throw StateError('Account changed');
+        }
+        final options = await account.authenticatedOptions();
+        if (!mounted || account.userId != userId) {
+          throw StateError('Account changed');
+        }
+        return options;
+      }).totals(),
+      signOut: () async {
+        final confirmed = await _confirm(
+          'Выйти из OxwaldPass?',
+          'Сохранения останутся на этом устройстве. Чтобы открыть их, снова войдите в этот аккаунт.',
+          'Выйти',
+        );
+        if (!confirmed || !mounted || account.userId != userId) return;
+        if (_debounce?.isActive == true || _writing) {
+          _debounce?.cancel();
+          final commit = _readerCommit ??= Completer<void>();
+          _persist();
+          try {
+            await commit.future;
+          } catch (_) {
+            // A storage failure must still allow explicit sign-out.
+          }
+        }
+        if (mounted && account.userId == userId) await account.signOut();
+      },
+    );
+  }
 
   Widget _stack(List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,

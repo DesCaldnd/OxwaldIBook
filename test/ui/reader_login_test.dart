@@ -7,6 +7,7 @@ import 'package:oxwaldibook/ui/styles.dart';
 class _LoginAccount extends ReaderAccount {
   bool offer = true;
   bool secondFactorRequired = false;
+  ReaderPasskeyStage? _stage;
   int automaticAttempts = 0;
   int cancellations = 0;
   final manualPasskeys = <String?>[];
@@ -17,6 +18,15 @@ class _LoginAccount extends ReaderAccount {
 
   @override
   bool get needsTotp => secondFactorRequired;
+  @override
+  bool get busy => _stage != null;
+  @override
+  ReaderPasskeyStage? get passkeyStage => _stage;
+
+  void showStage(ReaderPasskeyStage stage) {
+    _stage = stage;
+    notifyListeners();
+  }
 
   @override
   Future<void> tryAvailableCredential() async {
@@ -79,6 +89,21 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('distinguishes Android selection from approved session waiting', (
+    tester,
+  ) async {
+    final account = _LoginAccount()..offer = false;
+    addTearDown(account.dispose);
+    await _launch(tester, account);
+    account.showStage(ReaderPasskeyStage.choosing);
+    await tester.pump();
+    expect(find.text('Подтвердите выбор ключа в Android'), findsOneWidget);
+    account.showStage(ReaderPasskeyStage.waitingForToken);
+    await tester.pump();
+    expect(find.text('Ключ подтверждён. Получаем сеанс'), findsOneWidget);
+    expect(find.text('Подтвердите выбор ключа в Android'), findsNothing);
+  });
+
   testWidgets(
     'offers the saved credential automatically once and keeps manual entry',
     (tester) async {

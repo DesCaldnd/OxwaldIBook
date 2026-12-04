@@ -24,7 +24,7 @@ ResumeBook? parseReaderResumeLink(Uri link) {
   final bookId = link.pathSegments.last;
   final revision = link.queryParametersAll['revision'];
   final run = link.queryParametersAll['run'];
-  final identifier = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,191}$');
+  final identifier = RegExp(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}$');
   if (!identifier.hasMatch(bookId) ||
       revision?.length != 1 ||
       run?.length != 1 ||

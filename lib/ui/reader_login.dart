@@ -160,6 +160,14 @@ class _ReaderLoginState extends State<ReaderLogin> {
     final account = widget.account;
     final grant = account.grant;
     final error = _validationError ?? account.error;
+    final passkeyStatus = switch (account.passkeyStage) {
+      ReaderPasskeyStage.requesting => 'Запрашиваем проверку ключа',
+      ReaderPasskeyStage.choosing => 'Подтвердите выбор ключа в Android',
+      ReaderPasskeyStage.confirming => 'Проверяем ответ ключа в OxwaldPass',
+      ReaderPasskeyStage.waitingForToken => 'Ключ подтверждён. Получаем сеанс',
+      ReaderPasskeyStage.openingSession => 'Открываем сеанс OxwaldPass',
+      null => null,
+    };
     return ReaderScaffold(
       body: SafeArea(
         child: Center(
@@ -179,6 +187,8 @@ class _ReaderLoginState extends State<ReaderLogin> {
                   if (grant == null) ...[
                     if (account.busy) ...[
                       const LinearProgressIndicator(),
+                      if (passkeyStatus != null)
+                        Semantics(liveRegion: true, child: Text(passkeyStatus)),
                       const SizedBox(height: 12),
                     ],
                     _passwordForm(account),

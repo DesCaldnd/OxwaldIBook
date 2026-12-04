@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oxwaldibook/domain/oxibook.dart';
+import 'package:oxwaldibook/ecosystem/reader_account.dart';
 import 'package:oxwaldibook/platform/reader_platform.dart';
 import 'package:oxwaldibook/ui/app.dart';
 
@@ -157,6 +158,27 @@ Future<void> _pressName(WidgetTester tester, String prose, int offset) async {
 Finder _dialogText(String label) =>
     find.descendant(of: find.byType(AlertDialog), matching: find.text(label));
 
+class _TabAccount extends ReaderAccount {
+  String? _currentUser = 'first-account';
+
+  @override
+  bool get restoring => false;
+  @override
+  bool get isAuthenticated => _currentUser != null;
+  @override
+  String? get userId => _currentUser;
+  @override
+  Future<void> restore() async {}
+
+  void switchAccount(String? userId) {
+    _currentUser = userId;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> signOut() async => switchAccount(null);
+}
+
 class _Platform {
   String? state;
   bool failLoad = false;
@@ -167,6 +189,7 @@ class _Platform {
   final objects = <String, Uint8List>{};
   String? exportedName;
   Uint8List? exportedBytes;
+  String? _legacyOwner;
   final calls = <MethodCall>[];
 
   void receiveExternalFile(String id, String uri, Map<String, Object?> file) {
@@ -179,6 +202,9 @@ class _Platform {
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
           switch (call.method) {
+            case 'claimReaderAccount':
+              final owner = call.arguments as String;
+              return (_legacyOwner ??= owner) == owner;
             case 'loadState':
               if (failLoad) throw PlatformException(code: 'io');
               return state;
@@ -193,7 +219,16 @@ class _Platform {
                   request['contents'] as Uint8List;
             case 'cleanupReaderFiles':
               final keep = call.arguments as List;
-              objects.removeWhere((key, _) => !keep.contains(key));
+              objects.removeWhere(
+                (key, _) => !key.startsWith('account-') && !keep.contains(key),
+              );
+            case 'cleanupScopedReaderFiles':
+              final request = call.arguments as Map;
+              final scope = request['scope'] as String;
+              final keep = request['keys'] as List;
+              objects.removeWhere(
+                (key, _) => key.startsWith(scope) && !keep.contains(key),
+              );
             case 'openFile':
               return picked;
             case 'takeExternalOpen':
@@ -243,6 +278,7 @@ class _Platform {
 Future<void> _launch(
   WidgetTester tester,
   _Platform platform, {
+  ReaderAccount? account,
   bool expectLoadFailure = false,
 }) async {
   platform.install();
@@ -254,7 +290,11 @@ Future<void> _launch(
       ? 'Не удалось загрузить библиотеку'
       : 'Библиотека';
   await tester.runAsync(() async {
-    await tester.pumpWidget(const OxwaldIBookApp.localTesting());
+    await tester.pumpWidget(
+      account == null
+          ? const OxwaldIBookApp.localTesting()
+          : OxwaldIBookApp(account: account),
+    );
     for (var i = 0; i < 30 && find.text(heading).evaluate().isEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       await tester.pump();
@@ -313,6 +353,60 @@ Future<void> _waitForGoldenHeaderIcon(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Account sign-out keeps local saves scoped to their owner', (
+    tester,
+  ) async {
+    final account = _TabAccount();
+    addTearDown(account.dispose);
+    final platform = _Platform();
+    await _launch(tester, platform, account: account);
+    await _tap(tester, 'Продолжить →');
+    await _tap(tester, 'Осмотреть архив →');
+    await tester.pump(const Duration(milliseconds: 500));
+    await _waitForIo(
+      tester,
+      () =>
+          platform.state != null && platform.activeSlot['events'].length == 2,
+    );
+    final saved = platform.activeSlot;
+    await _showPanels(tester);
+    await _tap(tester, 'Аккаунт');
+    expect(find.text('first-account'), findsOneWidget);
+    expect(find.text('OxwaldPass · без сети'), findsOneWidget);
+    await _tap(tester, 'Выйти из OxwaldPass');
+    expect(find.text('Выйти из OxwaldPass?'), findsOneWidget);
+    await _tap(tester, 'Отмена');
+    expect(find.text('first-account'), findsOneWidget);
+    await _tap(tester, 'Выйти из OxwaldPass');
+    await _tap(tester, 'Выйти');
+    await _waitForIo(
+      tester,
+      () => find.text('Войти через OxwaldPass').evaluate().isNotEmpty,
+    );
+    expect(find.text('Войти через OxwaldPass'), findsOneWidget);
+    expect(find.text('first-account'), findsNothing);
+    expect(find.text('Статистика Pulse'), findsNothing);
+    expect(platform.activeSlot['runId'], saved['runId']);
+    expect(platform.activeSlot['head'], saved['head']);
+
+    await tester.runAsync(() async {
+      account.switchAccount('second-account');
+      await tester.pump();
+    });
+    await _waitForIo(tester, () => find.text('Библиотека').evaluate().isNotEmpty);
+    expect(find.text('Зал ожидания'), findsOneWidget);
+    expect(find.text('Станционный архив'), findsNothing);
+
+    await tester.runAsync(() async {
+      account.switchAccount('first-account');
+      await tester.pump();
+    });
+    await _waitForIo(tester, () => find.text('Библиотека').evaluate().isNotEmpty);
+    expect(find.text('Станционный архив'), findsOneWidget);
+    expect(platform.activeSlot['runId'], saved['runId']);
+    expect(platform.activeSlot['head'], saved['head']);
+  });
+
   testWidgets(
     'existing library and reader appearance matches the baseline',
     (tester) async {

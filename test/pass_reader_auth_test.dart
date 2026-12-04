@@ -475,11 +475,90 @@ void main() {
       );
     },
   );
+
+  test('manual Android cancellation is reported on the login screen', () async {
+    final transport = _SavedPasskeyAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final credentials = _ImmediateCredential(
+      relyingPartyId: issuer.host,
+      issue: ReaderCredentialIssue.cancelled,
+    );
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    await account.signInWithPasskey();
+    expect(account.error, 'Выбор ключа отменён. Попробуйте ещё раз');
+    expect(account.passkeyStage, isNull);
+    expect(transport.approvals, 0);
+  });
+
+  testWidgets(
+    'Pass requires a UUID handle with and without a typed login',
+    (tester) async {
+      final transport = _SavedPasskeyAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final credentials = _ReturnedCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+
+      for (final (identifier, handle) in [
+        (null, null),
+        ('reader@example.test', null),
+        ('reader@example.test', 'null'),
+        ('reader@example.test', 'dXNlcg'),
+        ('reader@example.test', '${'a' * 21}!'),
+      ]) {
+        credentials.userHandle = handle;
+        await account.signInWithPasskey(identifier: identifier);
+        expect(account.error, contains('Выберите другой ключ или войдите с паролем'));
+        expect(transport.identifier, identifier);
+        expect(transport.approvals, 0);
+      }
+
+      credentials.userHandle = _base64(List<int>.filled(16, 5));
+      final signIn = account.signInWithPasskey(
+        identifier: 'reader@example.test',
+      );
+      await tester.pump();
+      expect(transport.identifier, 'reader@example.test');
+      expect(transport.approvals, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      await tester.pump(const Duration(seconds: 4));
+      expect(transport.polls, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(transport.polls, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      await tester.pump(const Duration(seconds: 5));
+      await signIn;
+      expect(transport.polls, 2);
+      expect(account.error, 'OxwaldPass не завершил выдачу сеанса');
+      expect(account.passkeyStage, isNull);
+    },
+  );
 }
 
 final class _ImmediateCredential extends ReaderCredentials {
-  _ImmediateCredential({required super.relyingPartyId});
+  _ImmediateCredential({
+    required super.relyingPartyId,
+    this.issue = ReaderCredentialIssue.unavailable,
+  });
 
+  final ReaderCredentialIssue issue;
   final immediateAttempts = <bool>[];
 
   @override
@@ -491,8 +570,29 @@ final class _ImmediateCredential extends ReaderCredentials {
     required bool immediatelyAvailable,
   }) async {
     immediateAttempts.add(immediatelyAvailable);
-    throw const ReaderCredentialException(ReaderCredentialIssue.unavailable);
+    throw ReaderCredentialException(issue);
   }
+}
+
+final class _ReturnedCredential extends ReaderCredentials {
+  _ReturnedCredential({required super.relyingPartyId});
+
+  String? userHandle;
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<Map<String, dynamic>> assertion(
+    Map<String, dynamic> publicKey, {
+    required bool immediatelyAvailable,
+  }) async => {
+    'id': 'test-credential',
+    'response': {
+      'authenticatorData': 'dGVzdA',
+      if (userHandle case final handle?) 'userHandle': handle,
+    },
+  };
 }
 
 final class _SavedPasskeyAuth extends PassReaderAuth {
@@ -503,6 +603,9 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
   });
 
   int grantCount = 0;
+  int approvals = 0;
+  int polls = 0;
+  String? identifier;
 
   @override
   Future<ReaderDeviceGrant> authorizeDevice() async {
@@ -520,11 +623,31 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
   Future<ReaderPasskeyChallenge> beginDevicePasskey(
     ReaderDeviceGrant grant, {
     String? identifier,
-  }) async => ReaderPasskeyChallenge('test-ceremony', {
-    'rpId': issuer.host,
-    'challenge': 'example',
-    'userVerification': 'required',
-  });
+  }) async {
+    this.identifier = identifier;
+    return ReaderPasskeyChallenge('test-ceremony', {
+      'rpId': issuer.host,
+      'challenge': 'example',
+      'userVerification': 'required',
+    });
+  }
+
+  @override
+  Future<void> approveDeviceWithPasskey(
+    ReaderDeviceGrant grant,
+    ReaderPasskeyChallenge challenge,
+    Map<String, dynamic> assertion,
+  ) async {
+    approvals++;
+  }
+
+  @override
+  Future<Map<String, dynamic>> poll(String code) async {
+    polls++;
+    throw PassAuthFailure(
+      polls == 1 ? 'authorization_pending' : 'server_error',
+    );
+  }
 }
 
 final class _ReconnectAuth extends PassReaderAuth {

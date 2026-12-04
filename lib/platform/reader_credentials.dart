@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:passkeys/authenticator.dart';
 import 'package:passkeys/types.dart';
 
@@ -8,6 +9,12 @@ enum ReaderCredentialIssue {
   unavailable,
   notConfigured,
   invalidRequest,
+  emptyAssertion,
+  invalidUserHandle,
+  notAuthenticated,
+  timedOut,
+  syncUnavailable,
+  providerFailure,
 }
 
 final class ReaderCredentialException implements Exception {
@@ -58,7 +65,28 @@ class ReaderCredentials {
       );
     }
     try {
-      return (await _authenticator.authenticate(request)).toJson();
+      final result = await _authenticator.authenticate(request);
+      if ([
+        result.id,
+        result.rawId,
+        result.clientDataJSON,
+        result.authenticatorData,
+        result.signature,
+      ].any((value) => value.isEmpty)) {
+        throw const ReaderCredentialException(
+          ReaderCredentialIssue.emptyAssertion,
+        );
+      }
+      final json = result.toJson();
+      // Android's JSONObject.optString may represent a JSON null as "null".
+      if (result.userHandle == 'null') {
+        (json['response'] as Map<String, dynamic>).remove('userHandle');
+      }
+      return json;
+    } on CredentialNotAuthenticatedException {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.notAuthenticated,
+      );
     } on PasskeyAuthCancelledException {
       throw const ReaderCredentialException(ReaderCredentialIssue.cancelled);
     } on NoCredentialsAvailableException {
@@ -71,6 +99,23 @@ class ReaderCredentials {
       throw const ReaderCredentialException(
         ReaderCredentialIssue.notConfigured,
       );
+    } on TimeoutException {
+      throw const ReaderCredentialException(ReaderCredentialIssue.timedOut);
+    } on SyncAccountNotAvailableException {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.syncUnavailable,
+      );
+    } on UnhandledAuthenticatorException {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.providerFailure,
+      );
+    } on PlatformException catch (error) {
+      if (error.code == 'android-sync-account-not-available') {
+        throw const ReaderCredentialException(
+          ReaderCredentialIssue.syncUnavailable,
+        );
+      }
+      rethrow;
     }
   }
 

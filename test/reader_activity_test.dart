@@ -56,4 +56,23 @@ void main() {
       isNull,
     );
   });
+
+  test('Continue accepts the full OxwaldIBook identifier format', () {
+    final link = Uri.parse(
+      'oxwald-ibook://open/book/_chapter-1?revision=_draft.2&run=_saved_run',
+    );
+    expect(parseReaderResumeLink(link), (
+      bookId: '_chapter-1',
+      revision: '_draft.2',
+      runId: '_saved_run',
+    ));
+    expect(
+      parseReaderResumeLink(link.replace(pathSegments: ['book', 'a' * 97])),
+      isNull,
+    );
+    expect(
+      parseReaderResumeLink(link.replace(pathSegments: ['book', '-invalid'])),
+      isNull,
+    );
+  });
 }
