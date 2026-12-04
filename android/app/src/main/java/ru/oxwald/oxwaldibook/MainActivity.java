@@ -1,12 +1,15 @@
 package ru.oxwald.oxwaldibook;
 
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Process;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
 import android.view.View;
@@ -22,11 +25,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -43,31 +50,232 @@ public final class MainActivity extends FlutterActivity {
     private static final int OPEN_DOCUMENT = 4100;
     private static final int CREATE_DOCUMENT = 4101;
     private static final int IMPORT_LIMIT = 64 * 1024 * 1024;
+    private static final int MAX_PENDING_EXTERNAL = 32;
+    private static final int MAX_EXTERNAL_REFERENCE = 4608;
+    private static final String PENDING_EXTERNAL = "ru.oxwald.oxwaldibook.pending_external";
     private static final Pattern READER_KEY = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,191}");
     private static final Pattern READER_RECORD = Pattern.compile(
             "record-(" + READER_KEY.pattern() + ")\\.bin(?:\\.(?:bak|new))?");
+    private static final Pattern READER_ACCOUNT = Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern READER_SCOPE = Pattern.compile("account-[a-f0-9]{64}-");
+    private static final Pattern SCOPED_READER_KEY = Pattern.compile("account-[a-f0-9]{64}-.+");
     // Serialize files across activity instances when Android recreates the window.
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
 
     private MethodChannel.Result pendingPicker;
     private byte[] pendingExport;
     private boolean immersive;
+    private MethodChannel readerChannel;
+    private ReaderSsoBridge readerSso;
+    private final ArrayDeque<ExternalOpen> externalOpens = new ArrayDeque<>();
+
+    private static final class ExternalOpen {
+        final String id;
+        final Uri content;
+        final String link;
+        final String mimeType;
+
+        ExternalOpen(String id, Uri content, String link, String mimeType) {
+            this.id = id;
+            this.content = content;
+            this.link = link;
+            this.mimeType = mimeType;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         applyOrientation(readOrientation());
+        if (state == null) {
+            enqueueExternalOpen(getIntent());
+        } else {
+            restoreExternalOpens(state);
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        ArrayList<String> opens = new ArrayList<>();
+        for (ExternalOpen open : externalOpens) {
+            opens.add(open.id);
+            opens.add(open.content == null ? open.link : open.content.toString());
+            opens.add(open.mimeType);
+        }
+        state.putStringArrayList(PENDING_EXTERNAL, opens);
+    }
+
+    private void restoreExternalOpens(Bundle state) {
+        List<String> opens = state.getStringArrayList(PENDING_EXTERNAL);
+        if (opens == null) return;
+        for (int i = 0; i + 2 < opens.size() && externalOpens.size() < MAX_PENDING_EXTERNAL;
+                i += 3) {
+            final String id = opens.get(i);
+            final String reference = opens.get(i + 1);
+            if (id == null || id.length() != 36 || reference == null
+                    || reference.length() > MAX_EXTERNAL_REFERENCE) continue;
+            final Uri uri = Uri.parse(reference);
+            if (isContentUri(uri)) {
+                externalOpens.add(new ExternalOpen(id, uri, null, opens.get(i + 2)));
+            } else if ("oxwald-ibook".equals(uri.getScheme())) {
+                externalOpens.add(new ExternalOpen(id, null, reference, null));
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        enqueueExternalOpen(intent);
     }
 
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
-        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), CHANNEL)
-                .setMethodCallHandler(this::handleCall);
+        readerChannel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), CHANNEL);
+        readerChannel.setMethodCallHandler(this::handleCall);
+        readerSso = new ReaderSsoBridge(this, engine.getDartExecutor().getBinaryMessenger());
+    }
+
+    @Override
+    public void cleanUpFlutterEngine(FlutterEngine engine) {
+        readerSso.close();
+        readerSso = null;
+        readerChannel.setMethodCallHandler(null);
+        readerChannel = null;
+        super.cleanUpFlutterEngine(engine);
+    }
+
+    private static boolean isContentUri(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme())
+                && uri.getAuthority() != null && !uri.getAuthority().isEmpty();
+    }
+
+    private boolean hasReadGrant(Uri uri) {
+        return isContentUri(uri) && checkUriPermission(uri, Process.myPid(), Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enqueueExternalOpen(Intent intent) {
+        if (intent == null || externalOpens.size() >= MAX_PENDING_EXTERNAL) return;
+        try {
+            String action = intent.getAction();
+            Uri data = intent.getData();
+            if (Intent.ACTION_VIEW.equals(action) && data != null
+                    && "oxwald-ibook".equals(data.getScheme())) {
+                String link = data.toString();
+                if (link.length() > MAX_EXTERNAL_REFERENCE) return;
+                externalOpens.add(new ExternalOpen(UUID.randomUUID().toString(), null, link, null));
+            } else if (Intent.ACTION_VIEW.equals(action)
+                    || Intent.ACTION_SEND.equals(action)
+                    || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                Set<Uri> uris = new LinkedHashSet<>();
+                if (data != null) uris.add(data);
+                ClipData clips = intent.getClipData();
+                if (clips != null) {
+                    for (int i = 0; i < Math.min(clips.getItemCount(), MAX_PENDING_EXTERNAL); i++) {
+                        uris.add(clips.getItemAt(i).getUri());
+                    }
+                }
+                if (Intent.ACTION_SEND.equals(action)) {
+                    Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (stream instanceof Uri) uris.add((Uri) stream);
+                } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                    List<?> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                    if (streams != null) {
+                        for (int i = 0; i < Math.min(streams.size(), MAX_PENDING_EXTERNAL); i++) {
+                            Object stream = streams.get(i);
+                            if (stream instanceof Uri) uris.add((Uri) stream);
+                        }
+                    }
+                }
+                for (Uri uri : uris) {
+                    if (externalOpens.size() >= MAX_PENDING_EXTERNAL) break;
+                    if (isContentUri(uri) && uri.toString().length() <= MAX_EXTERNAL_REFERENCE) {
+                        String mime = intent.getType();
+                        if (mime != null && mime.length() > 255) mime = null;
+                        externalOpens.add(new ExternalOpen(UUID.randomUUID().toString(), uri, null, mime));
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // External intents may contain invalid parcelable extras.
+        }
+        if (readerChannel != null && !externalOpens.isEmpty()) {
+            readerChannel.invokeMethod("externalOpenAvailable", null);
+        }
+    }
+
+    private void readExternal(Uri uri, String mimeType, MethodChannel.Result result) {
+        if (!hasReadGrant(uri)) {
+            result.error("file_io", "Приложению не предоставлен доступ к книге.", null);
+            return;
+        }
+        runStorage(result, () -> {
+            Map<String, Object> file = readDocument(uri);
+            if (file.get("mimeType") == null) file.put("mimeType", mimeType);
+            return file;
+        });
     }
 
     private void handleCall(MethodCall call, MethodChannel.Result result) {
         switch (call.method) {
+            case "readerBuildNumber":
+                try {
+                    result.success(ReaderUpdateInstaller.installedVersion(this));
+                } catch (PackageManager.NameNotFoundException error) {
+                    result.error("version_unavailable", "Cannot read the installed version", null);
+                }
+                return;
+            case "installReaderUpdate":
+                if (!(call.arguments instanceof Number)) {
+                    result.error("invalid_update", "Missing update version", null);
+                    return;
+                }
+                final long expectedVersion = ((Number) call.arguments).longValue();
+                STORAGE.execute(() -> {
+                    try {
+                        final File apk = ReaderUpdateInstaller.validate(this, expectedVersion);
+                        runOnUiThread(() -> {
+                            try {
+                                result.success(ReaderUpdateInstaller.launch(this, apk));
+                            } catch (RuntimeException error) {
+                                result.error("installer_unavailable", "Cannot open the Android installer", null);
+                            }
+                        });
+                    } catch (PackageManager.NameNotFoundException | RuntimeException error) {
+                        runOnUiThread(() ->
+                                result.error("invalid_update", "APK does not match the installed app", null));
+                    }
+                });
+                return;
+            case "takeExternalOpen":
+                ExternalOpen external = externalOpens.peek();
+                if (external == null) {
+                    result.success(null);
+                } else {
+                    Map<String, Object> request = new HashMap<>();
+                    request.put("id", external.id);
+                    if (external.link != null) {
+                        request.put("link", external.link);
+                    } else {
+                        request.put("uri", external.content.toString());
+                        request.put("mimeType", external.mimeType);
+                    }
+                    result.success(request);
+                }
+                break;
+            case "finishExternalOpen":
+                ExternalOpen first = externalOpens.peek();
+                if (first != null && first.id.equals(call.arguments)) externalOpens.remove();
+                result.success(null);
+                break;
+            case "readExternalContent":
+                String uri = call.argument("uri");
+                readExternal(uri == null ? null : Uri.parse(uri), call.argument("mimeType"), result);
+                break;
             case "openFile":
                 openPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE)
@@ -119,6 +327,22 @@ public final class MainActivity extends FlutterActivity {
                     return null;
                 });
                 break;
+            case "claimReaderAccount":
+                String account = call.arguments();
+                if (account == null || !READER_ACCOUNT.matcher(account).matches()) {
+                    result.error("invalid_key", "Некорректный владелец данных читалки.", null);
+                    break;
+                }
+                runStorage(result, () -> {
+                    AtomicFile owner = new AtomicFile(new File(getFilesDir(), "reader-owner"));
+                    byte[] previous = readAtomic(owner);
+                    if (previous == null) {
+                        writeAtomic(owner, account.getBytes(StandardCharsets.UTF_8));
+                        return true;
+                    }
+                    return account.equals(new String(previous, StandardCharsets.UTF_8));
+                });
+                break;
             case "loadReaderFile":
                 AtomicFile readFile = readerFile((String) call.arguments, result);
                 if (readFile != null) {
@@ -137,14 +361,21 @@ public final class MainActivity extends FlutterActivity {
                 });
                 break;
             case "cleanupReaderFiles":
-                List<String> keys = call.arguments();
+            case "cleanupScopedReaderFiles":
+                boolean scoped = "cleanupScopedReaderFiles".equals(call.method);
+                String scope = scoped ? call.argument("scope") : null;
+                List<String> keys = scoped ? call.argument("keys") : call.arguments();
+                if (scoped && (scope == null || !READER_SCOPE.matcher(scope).matches())) {
+                    result.error("invalid_key", "Некорректный раздел данных читалки.", null);
+                    break;
+                }
                 if (keys == null || keys.stream().anyMatch(key -> !isReaderKey(key))) {
                     result.error("invalid_key", "Недопустимый список записей читалки.", null);
                     break;
                 }
                 Set<String> activeKeys = new HashSet<>(keys);
                 runStorage(result, () -> {
-                    cleanupReaderFiles(activeKeys);
+                    cleanupReaderFiles(activeKeys, scope);
                     return null;
                 });
                 break;
@@ -222,6 +453,7 @@ public final class MainActivity extends FlutterActivity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (readerSso != null && readerSso.onActivityResult(requestCode, resultCode, data)) return;
         if (requestCode != OPEN_DOCUMENT && requestCode != CREATE_DOCUMENT) {
             return;
         }
@@ -264,6 +496,7 @@ public final class MainActivity extends FlutterActivity {
             }
             Map<String, Object> file = new HashMap<>();
             file.put("name", name == null ? "" : name);
+            file.put("mimeType", getContentResolver().getType(uri));
             file.put("bytes", readBytes(stream, IMPORT_LIMIT));
             return file;
         }
@@ -289,7 +522,7 @@ public final class MainActivity extends FlutterActivity {
         return new File(getFilesDir(), "reader-objects");
     }
 
-    private void cleanupReaderFiles(Set<String> activeKeys) throws IOException {
+    private void cleanupReaderFiles(Set<String> activeKeys, String scope) throws IOException {
         File directory = readerDirectory().getCanonicalFile();
         File[] files = directory.listFiles();
         if (files == null) {
@@ -297,7 +530,12 @@ public final class MainActivity extends FlutterActivity {
         }
         for (File file : files) {
             Matcher match = READER_RECORD.matcher(file.getName());
-            if (match.matches() && !activeKeys.contains(match.group(1))
+            if (!match.matches()) continue;
+            String key = match.group(1);
+            boolean inScope = scope == null
+                    ? !SCOPED_READER_KEY.matcher(key).matches()
+                    : key.startsWith(scope);
+            if (inScope && !activeKeys.contains(key)
                     && file.isFile() && file.getCanonicalFile().equals(file)
                     && !file.delete() && file.exists()) {
                 throw new IOException("Не удалось удалить устаревшую запись читалки.");

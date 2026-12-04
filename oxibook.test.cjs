@@ -1,4 +1,4 @@
-// Run with node --test oxibook.test.cjs (Microsoft Edge on Windows).
+// Run with node --test oxibook.test.cjs using Chrome or Edge.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
@@ -8,10 +8,17 @@ const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 test('HTML reader on portrait and landscape phones',{timeout:35000},async t=>{
  const profile=await fs.mkdtemp(path.join(os.tmpdir(),'oxibook-ui-'));
- const edge=spawn(path.join(process.env['ProgramFiles(x86)'],'Microsoft/Edge/Application/msedge.exe'),['--headless=new','--disable-gpu','--disable-extensions','--no-first-run','--remote-debugging-pipe','--user-data-dir='+profile],{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
- const stopped=new Promise(resolve=>edge.once('exit',resolve));
+ const browser=process.env.OXIBOOK_BROWSER||(process.platform==='win32'
+  ?path.join(process.env['ProgramFiles(x86)']||'C:\\Program Files (x86)','Microsoft/Edge/Application/msedge.exe')
+  :'google-chrome');
+ const edge=spawn(browser,['--headless=new','--disable-gpu','--disable-dev-shm-usage','--disable-extensions','--no-first-run','--remote-debugging-pipe','--user-data-dir='+profile],{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true});
+ const stopped=new Promise(resolve=>edge.once('close',resolve));
  t.after(async()=>{edge.kill();await stopped;await fs.rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200})});
  let count=0,pending=new Map(),buffer='';
+ const fail=error=>{for(const receive of pending.values())receive({error});pending.clear()};
+ edge.once('error',fail);
+ edge.once('exit',code=>fail(Error('Browser exited with status '+code)));
+ edge.stdio[3].on('error',fail);
  edge.stdio[4].setEncoding('utf8');
  edge.stdio[4].on('data',s=>{buffer+=s;let n;while((n=buffer.indexOf('\0'))>=0){const msg=JSON.parse(buffer.slice(0,n));buffer=buffer.slice(n+1);const cb=pending.get(msg.id);if(cb){pending.delete(msg.id);cb(msg)}}});
  const call=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++count;pending.set(id,m=>m.error?reject(Error(m.error.message)):resolve(m.result));edge.stdio[3].write(JSON.stringify({method,params,id,sessionId})+'\0')});

@@ -1,0 +1,49 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Android and format checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+      - name: Verify author skill
+        run: python -B -m unittest discover -s test -p 'test_*.py'
+      - name: Analyze and test Android reader
+        env:
+          OXIBOOK_PYTHON: python3
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build unsigned check APK
+        run: flutter build apk --release --no-pub
+
+  web:
+    name: Web reader checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Test HTML reader in Chrome
+        run: node --test oxibook.test.cjs

@@ -14,6 +14,20 @@ const _miraParagraph =
     'Мира взяла лампу. Затем Мира заглянула в журнал и нашла код «Янтарь». '
     'Под конец Мира закрыла журнал.';
 
+Map<String, Object?> _externalBook() => {
+  'name': 'received.fb2',
+  'mimeType': 'application/x-fictionbook+xml',
+  'bytes': Uint8List.fromList(
+    utf8.encode('''
+<FictionBook>
+  <description><title-info><book-title>Внешняя книга</book-title></title-info></description>
+  <body><section><title><p>Чтение</p></title>
+  <p>Текст из внешнего приложения.</p></section></body>
+</FictionBook>
+'''),
+  ),
+};
+
 Uint8List _storyBook() {
   final book = BookCodec.readSource(
     utf8.encode(
@@ -147,10 +161,17 @@ class _Platform {
   bool failLoad = false;
   bool failSave = false;
   Map<String, Object?>? picked;
+  final externalOpens = <Map<String, Object?>>[];
+  final externalContent = <String, Map<String, Object?>>{};
   final objects = <String, Uint8List>{};
   String? exportedName;
   Uint8List? exportedBytes;
   final calls = <MethodCall>[];
+
+  void receiveExternalFile(String id, String uri, Map<String, Object?> file) {
+    externalContent[uri] = file;
+    externalOpens.add({'id': id, 'uri': uri, 'mimeType': file['mimeType']});
+  }
 
   void install() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -174,6 +195,14 @@ class _Platform {
               objects.removeWhere((key, _) => !keep.contains(key));
             case 'openFile':
               return picked;
+            case 'takeExternalOpen':
+              return externalOpens.firstOrNull;
+            case 'finishExternalOpen':
+              if (externalOpens.firstOrNull?['id'] == call.arguments) {
+                externalOpens.removeAt(0);
+              }
+            case 'readExternalContent':
+              return externalContent[(call.arguments as Map)['uri']];
             case 'saveFile':
               final request = call.arguments as Map;
               exportedName = request['name'] as String;
@@ -224,7 +253,7 @@ Future<void> _launch(
       ? 'Не удалось загрузить библиотеку'
       : 'Библиотека';
   await tester.runAsync(() async {
-    await tester.pumpWidget(const OxwaldIBookApp());
+    await tester.pumpWidget(const OxwaldIBookApp.localTesting());
     for (var i = 0; i < 30 && find.text(heading).evaluate().isEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       await tester.pump();
@@ -268,6 +297,122 @@ Future<void> _waitForIo(WidgetTester tester, bool Function() done) async {
 }
 
 void main() {
+  testWidgets('existing library and reader appearance matches the baseline', (
+    tester,
+  ) async {
+    await _launch(tester, _Platform());
+    await expectLater(
+      find.byType(Scaffold).first,
+      matchesGoldenFile('goldens/library.png'),
+    );
+    await _tap(tester, 'Продолжить →');
+    await expectLater(
+      find.byType(Scaffold).first,
+      matchesGoldenFile('goldens/reader.png'),
+    );
+  });
+
+  testWidgets('a cold external FB2 opens directly after loading the library', (
+    tester,
+  ) async {
+    final platform = _Platform()
+      ..receiveExternalFile(
+        '00000000-0000-0000-0000-000000000001',
+        'content://reader.test/books/test',
+        _externalBook(),
+      );
+    platform.install();
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const OxwaldIBookApp.localTesting());
+    });
+    await _waitForIo(tester, () => platform.state != null);
+    expect(find.text('Текст из внешнего приложения.'), findsOneWidget);
+    expect(platform.activeSlot['bookId'], startsWith('fb2-'));
+  });
+
+  testWidgets('a replayed cold book pack never imports its progress twice', (
+    tester,
+  ) async {
+    final book = BookCodec.readBook(_storyBook());
+    final run = ReadingRun.start(book, 'Из другого приложения');
+    const requestId = '00000000-0000-0000-0000-000000000002';
+    const uri = 'content://reader.test/books/pack';
+    final platform = _Platform()
+      ..receiveExternalFile(requestId, uri, {
+        'name': 'received.oxibookpack',
+        'bytes': BookCodec.writePack(book, [run]),
+      });
+    platform.install();
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const OxwaldIBookApp.localTesting());
+    });
+    await _waitForIo(
+      tester,
+      () => find.text('Добавить в библиотеку').evaluate().isNotEmpty,
+    );
+    expect(find.text('Из другого приложения'), findsOneWidget);
+    await _tap(tester, 'Добавить');
+    await _waitForIo(tester, () => platform.externalOpens.isEmpty);
+    expect(find.text('Сохранения'), findsWidgets);
+    expect(
+      platform.slots.map(platform.readSlot).map((slot) => slot['bookId']),
+      contains(book.id),
+    );
+    final imported = platform.slots.length;
+    await tester.pumpWidget(const SizedBox.shrink());
+    platform.externalOpens.add({'id': requestId, 'uri': uri});
+    platform.externalContent.clear();
+    await _launch(tester, platform);
+    await _waitForIo(tester, () => platform.externalOpens.isEmpty);
+    expect(platform.arguments('readExternalContent'), [
+      {'uri': uri},
+    ]);
+    expect(platform.slots, hasLength(imported));
+    expect(_dialogText('Добавить в библиотеку'), findsNothing);
+  });
+
+  testWidgets('existing landscape library and night reader match baseline', (
+    tester,
+  ) async {
+    await _launch(tester, _Platform());
+    tester.view.physicalSize = const Size(790, 410);
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(Scaffold).first,
+      matchesGoldenFile('goldens/landscape-library.png'),
+    );
+    await _tap(tester, 'Продолжить →');
+    await expectLater(
+      find.byType(Scaffold).first,
+      matchesGoldenFile('goldens/landscape-night-reader.png'),
+    );
+  });
+
+  testWidgets(
+    'a running reader handles the SDK action link through its file grant',
+    (tester) async {
+      const uri = 'content://reader.test/books/test';
+      final platform = _Platform()..externalContent[uri] = _externalBook();
+      await _launch(tester, platform);
+      final payload = base64UrlEncode(utf8.encode(jsonEncode({'uri': uri})));
+      platform.externalOpens.add({
+        'id': '00000000-0000-0000-0000-000000000003',
+        'link': 'oxwald-ibook://action/ibook.import_book?payload=$payload',
+      });
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        _channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('externalOpenAvailable'),
+        ),
+        null,
+      );
+      await _waitForIo(tester, () => platform.state != null);
+      expect(find.text('Текст из внешнего приложения.'), findsOneWidget);
+      expect(platform.arguments('readExternalContent'), [
+        {'uri': uri},
+      ]);
+    },
+  );
   testWidgets(
     'character and place cards use exact prose and the pressed position',
     (tester) async {

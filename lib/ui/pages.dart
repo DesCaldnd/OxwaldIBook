@@ -7,12 +7,28 @@ extension _Pages on _ShellState {
     _Page.journal => _journalPage(),
     _Page.map => const SizedBox.shrink(),
     _Page.saves => _savesPage(),
-    _Page.settings => SettingsView(
-      settings: _settings,
-      change: _changeSettings,
-      back: _back,
-      openCheats: _cheats,
-    ),
+    _Page.settings => _stack([
+      SettingsView(
+        settings: _settings,
+        change: _changeSettings,
+        back: _back,
+        openCheats: _cheats,
+      ),
+      if (widget.account case final account?)
+        OutlinedButton(
+          onPressed: () async {
+            if (await _confirm(
+                  'Выйти из OxwaldPass?',
+                  'Для доступа к сохранениям потребуется снова войти в этот аккаунт.',
+                  'Выйти',
+                ) &&
+                mounted) {
+              await account.signOut();
+            }
+          },
+          child: const Text('Выйти из OxwaldPass'),
+        ),
+    ]),
     _Page.cheat => _CheatView(run: _run, apply: _edit, back: _back),
     _Page.reader => const SizedBox.shrink(),
   };
@@ -110,6 +126,7 @@ extension _Pages on _ShellState {
 
   Widget _libraryPage() => _stack([
     const PageHeading('Библиотека'),
+    if (_ecosystem case final tasks?) _updateBanner(tasks),
     _hero(_run.book),
     _section('Моя полка'),
     for (final book in _books)
@@ -441,6 +458,7 @@ extension _Pages on _ShellState {
         ),
       ],
     ),
+    if (widget.account != null) _readerVaultPanel(),
   ]);
 }
 

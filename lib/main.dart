@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'ecosystem/reader_account.dart';
 import 'ui/app.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const OxwaldIBookApp());
+  runApp(OxwaldIBookApp(account: ReaderAccount()));
 }

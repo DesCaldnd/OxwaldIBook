@@ -5,22 +5,41 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:oxwald_design/oxwald_design.dart' show OxwaldUpdateBanner;
+import 'package:oxwald_vault/oxwald_vault.dart' show VaultDecryptionException;
 
 import '../domain/oxibook.dart';
+import '../domain/reader_import.dart';
+import '../ecosystem/reader_account.dart';
+import '../ecosystem/reader_activity.dart';
+import '../ecosystem/reader_ecosystem_tasks.dart';
+import '../ecosystem/reader_identity.dart';
+import '../ecosystem/reader_update.dart';
+import '../ecosystem/reader_vault.dart';
 import '../platform/reader_platform.dart';
+import 'reader_login.dart';
 import 'reader_store.dart';
 import 'reader_view.dart';
 import 'settings_view.dart';
 import 'styles.dart';
 
 part 'pages.dart';
+part 'external_open.dart';
+part 'ecosystem_tasks.dart';
+part 'ecosystem_reading.dart';
 part 'story_context.dart';
 part 'transfer.dart';
 
 enum _Page { library, book, reader, journal, map, saves, settings, cheat }
 
 class OxwaldIBookApp extends StatelessWidget {
-  const OxwaldIBookApp({super.key});
+  const OxwaldIBookApp({super.key, required ReaderAccount account})
+    : account = account;
+
+  @visibleForTesting
+  const OxwaldIBookApp.localTesting({super.key}) : account = null;
+
+  final ReaderAccount? account;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -30,12 +49,59 @@ class OxwaldIBookApp extends StatelessWidget {
     supportedLocales: const [Locale('ru')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: appTheme(),
-    home: const _Shell(),
+    home: account == null ? const _Shell() : _AccountGate(account: account!),
+  );
+}
+
+class _AccountGate extends StatefulWidget {
+  const _AccountGate({required this.account});
+
+  final ReaderAccount account;
+
+  @override
+  State<_AccountGate> createState() => _AccountGateState();
+}
+
+class _AccountGateState extends State<_AccountGate>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(widget.account.restore());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !widget.account.restoring) {
+      unawaited(widget.account.refresh());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.account,
+    builder: (context, _) {
+      final account = widget.account;
+      if (account.restoring) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (!account.isAuthenticated) return ReaderLogin(account: account);
+      return _Shell(key: ValueKey(account.userId), account: account);
+    },
   );
 }
 
 class _Shell extends StatefulWidget {
-  const _Shell();
+  const _Shell({super.key, this.account});
+
+  final ReaderAccount? account;
 
   @override
   State<_Shell> createState() => _ShellState();
@@ -45,7 +111,11 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   final _books = <Book>[];
   final _runs = <ReadingRun>[];
   final _positions = <String, ReadingAnchor>{};
-  final _store = ReaderStore();
+  final _externalImports = <String>{};
+  late final ReaderEcosystemTasks? _ecosystem;
+  final _vaultUi = _ReaderVaultUi();
+  bool _foreground = true;
+  late final _store = ReaderStore(userId: widget.account?.userId);
   ReadingSettings _settings = ReadingSettings();
   late Book _book;
   late ReadingRun _run;
@@ -56,29 +126,45 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   bool _loadFailed = false;
   bool _panels = false;
   bool _busy = false;
+  bool _drainingExternalOpens = false;
+  bool _externalOpenPending = false;
+  bool _externalAwaitingCommit = false;
   int _journalTab = 0;
   ReadingAnchor? _jump;
   Timer? _debounce;
   bool _writing = false;
   bool _writePending = false;
+  Completer<void>? _readerCommit;
   String? _storageWarning;
+
+  bool get _externalOpenAllowed => widget.account?.isAuthenticated ?? true;
 
   @override
   void initState() {
     super.initState();
+    final account = widget.account;
+    _ecosystem = account == null ? null : ReaderEcosystemTasks(account);
+    account?.addListener(_scheduleReaderVault);
     WidgetsBinding.instance.addObserver(this);
+    ReaderPlatform.listenForExternalOpen(_externalOpenAvailable);
     unawaited(_load());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ReaderPlatform.listenForExternalOpen(null);
+    widget.account?.removeListener(_scheduleReaderVault);
+    _vaultUi.close();
     _debounce?.cancel();
+    _ecosystem?.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) _ecosystem?.setReading(false);
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _debounce?.cancel();
@@ -86,6 +172,8 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed && !_loading && !_loadFailed) {
       _applyWindow();
+      _scheduleReaderVault();
+      _externalOpenAvailable();
     }
   }
 
@@ -96,7 +184,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       Uint8List bytes(ByteData data) =>
           data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
       final snapshot = await _store.load(bytes(anthology), bytes(previous));
-      final runs = snapshot.runs;
+      final runs = List<ReadingRun>.of(snapshot.runs);
       if (runs.isEmpty)
         runs.add(ReadingRun.start(snapshot.books.first, 'Первое прохождение'));
       if (!mounted) return;
@@ -116,12 +204,18 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         _positions
           ..clear()
           ..addAll(snapshot.positions);
+        _externalImports
+          ..clear()
+          ..addAll(snapshot.externalImports);
         _loading = false;
         _loadFailed = false;
       });
       await ReaderPlatform.setOrientation(_settings.orientation);
       _applyWindow();
+      _vaultUi.committed = snapshot;
+      unawaited(_loadReaderVault());
       if (snapshot.legacy) _persist();
+      _externalOpenAvailable();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -146,19 +240,31 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     _writing = true;
     while (_writePending) {
       _writePending = false;
+      final commit = _readerCommit;
+      _readerCommit = null;
       try {
-        await _store.save((
+        final snapshot = (
           books: List.of(_books),
           runs: List.of(_runs),
           positions: Map.of(_positions),
           settings: _settings.toJson(),
+          externalImports: Set.of(_externalImports),
           active: _run.id,
           legacy: false,
-        ));
+        );
+        await _store.save(snapshot);
+        commit?.complete();
+        _vaultUi.committed = snapshot;
+        if (_externalAwaitingCommit && !_drainingExternalOpens) {
+          _externalAwaitingCommit = false;
+          _externalOpenAvailable();
+        }
+        _scheduleReaderVault();
         if (mounted && _storageWarning != null) {
           setState(() => _storageWarning = null);
         }
       } catch (error) {
+        commit?.completeError(error);
         if (mounted) {
           setState(
             () => _storageWarning = 'Не удалось сохранить данные на устройстве',
@@ -175,6 +281,10 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   }
 
   void _applyWindow() {
+    final reading = _foreground && _page == _Page.reader;
+    _ecosystem?.setReading(reading);
+    if (reading)
+      _ecosystem?.observeRun(_run, _jump ?? _withPosition(_run).anchor);
     final immersive = _page == _Page.reader && !_panels;
     unawaited(ReaderPlatform.setImmersive(immersive));
     unawaited(
@@ -193,6 +303,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         (old.offset - anchor.offset).abs() < .001)
       return;
     _positions[_run.id] = anchor;
+    _ecosystem?.observeRun(_run, anchor);
     _scheduleSave();
   }
 
@@ -254,6 +365,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       _positions.remove(run.id);
       _jump = jump;
     });
+    _ecosystem?.observeRun(run, jump ?? run.anchor);
     _persist();
   }
 
@@ -531,7 +643,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _back();
       },
-      child: Scaffold(
+      child: ReaderScaffold(
         body: SafeArea(
           child: Column(
             children: [

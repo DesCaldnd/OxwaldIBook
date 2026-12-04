@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:oxwald_design/oxwald_design.dart';
 
 import '../platform/reader_platform.dart';
 
@@ -17,46 +18,84 @@ const readingPalettes = <String, (Color, Color)>{
   'Чёрная': (Color(0xff000000), Color(0xffffffff)),
 };
 
-ThemeData appTheme() => ThemeData(
-  brightness: Brightness.dark,
-  colorScheme: const ColorScheme.dark(
-    primary: gold,
-    onPrimary: Color(0xff211a16),
-    surface: panel,
-    onSurface: ink,
-    secondary: Color(0xffb6bfee),
-    outline: line,
-  ),
-  scaffoldBackgroundColor: base,
-  dialogTheme: DialogThemeData(
-    backgroundColor: const Color(0xff20283c),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
-      side: const BorderSide(color: Color(0xff536183)),
+ThemeData appTheme() {
+  final design = OxwaldTheme.dark(
+    accent: OxwaldAccents.ibook,
+    colors: OxwaldColors.dark.copyWith(
+      bg: base,
+      surface1: panel,
+      surfaceInset: base,
+      sheet: const Color(0xff20283c),
+      divider: line,
+      outline: line,
+      textPrimary: ink,
+      textSecondary: muted,
     ),
-  ),
-  dividerColor: line,
-  outlinedButtonTheme: OutlinedButtonThemeData(
-    style: OutlinedButton.styleFrom(
-      minimumSize: const Size(0, 44),
-      foregroundColor: ink,
-      backgroundColor: panel,
-      side: const BorderSide(color: line),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  );
+  // Keep the existing Material defaults for reader controls. Shared ecosystem
+  // widgets use the OxwaldDesign palette and component tokens from extensions.
+  return ThemeData(
+    extensions: design.extensions.values,
+    brightness: Brightness.dark,
+    colorScheme: const ColorScheme.dark(
+      primary: gold,
+      onPrimary: Color(0xff211a16),
+      surface: panel,
+      onSurface: ink,
+      secondary: Color(0xffb6bfee),
+      outline: line,
     ),
-  ),
-  filledButtonTheme: FilledButtonThemeData(
-    style: FilledButton.styleFrom(
-      minimumSize: const Size(0, 44),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    scaffoldBackgroundColor: base,
+    dialogTheme: DialogThemeData(
+      backgroundColor: const Color(0xff20283c),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OxwaldRadius.card),
+        side: const BorderSide(color: Color(0xff536183)),
+      ),
     ),
-  ),
-  inputDecorationTheme: const InputDecorationTheme(
-    filled: true,
-    fillColor: base,
-    border: OutlineInputBorder(),
-  ),
-);
+    dividerColor: line,
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        foregroundColor: ink,
+        backgroundColor: panel,
+        side: const BorderSide(color: line),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(OxwaldRadius.md),
+        ),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(OxwaldRadius.md),
+        ),
+      ),
+    ),
+    inputDecorationTheme: const InputDecorationTheme(
+      filled: true,
+      fillColor: base,
+      border: OutlineInputBorder(),
+    ),
+  );
+}
+
+/// Keep the reader's existing navigation, with the shared scaffold as its shell.
+class ReaderScaffold extends StatelessWidget {
+  const ReaderScaffold({super.key, required this.body});
+
+  final Widget body;
+
+  @override
+  Widget build(BuildContext context) => OxwaldScaffold(
+    destinations: const [],
+    selectedIndex: 0,
+    onDestinationSelected: (_) {},
+    showBgGlow: false,
+    body: body,
+  );
+}
 
 class ReadingSettings {
   double size = 20;

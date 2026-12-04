@@ -48,3 +48,14 @@ app.*.map.json
 .widget_preview/
 
 releases/
+/dist/
+/android/.kotlin/
+/android/app/key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+__pycache__/
