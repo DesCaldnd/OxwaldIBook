@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -296,21 +297,40 @@ Future<void> _waitForIo(WidgetTester tester, bool Function() done) async {
   expect(done(), isTrue);
 }
 
-void main() {
-  testWidgets('existing library and reader appearance matches the baseline', (
+Future<void> _waitForGoldenHeaderIcon(WidgetTester tester) async {
+  final icon = find.descendant(
+    of: find.byWidgetPredicate(
+      (widget) => widget is Image && widget.width == 32 && widget.height == 32,
+    ),
+    matching: find.byType(RawImage),
+  );
+  await _waitForIo(
     tester,
-  ) async {
-    await _launch(tester, _Platform());
-    await expectLater(
-      find.byType(Scaffold).first,
-      matchesGoldenFile('goldens/library.png'),
-    );
-    await _tap(tester, 'Продолжить →');
-    await expectLater(
-      find.byType(Scaffold).first,
-      matchesGoldenFile('goldens/reader.png'),
-    );
-  });
+    () => icon.evaluate().any(
+      (element) => (element.widget as RawImage).image != null,
+    ),
+  );
+}
+
+void main() {
+  testWidgets(
+    'existing library and reader appearance matches the baseline',
+    (tester) async {
+      await _launch(tester, _Platform());
+      await _waitForGoldenHeaderIcon(tester);
+      await expectLater(
+        find.byType(Scaffold).first,
+        matchesGoldenFile('goldens/library.png'),
+      );
+      await _tap(tester, 'Продолжить →');
+      await expectLater(
+        find.byType(Scaffold).first,
+        matchesGoldenFile('goldens/reader.png'),
+      );
+    },
+    skip: !Platform.isWindows,
+    tags: 'windows-golden',
+  );
 
   testWidgets('a cold external FB2 opens directly after loading the library', (
     tester,
@@ -371,22 +391,26 @@ void main() {
     expect(_dialogText('Добавить в библиотеку'), findsNothing);
   });
 
-  testWidgets('existing landscape library and night reader match baseline', (
-    tester,
-  ) async {
-    await _launch(tester, _Platform());
-    tester.view.physicalSize = const Size(790, 410);
-    await tester.pumpAndSettle();
-    await expectLater(
-      find.byType(Scaffold).first,
-      matchesGoldenFile('goldens/landscape-library.png'),
-    );
-    await _tap(tester, 'Продолжить →');
-    await expectLater(
-      find.byType(Scaffold).first,
-      matchesGoldenFile('goldens/landscape-night-reader.png'),
-    );
-  });
+  testWidgets(
+    'existing landscape library and night reader match baseline',
+    (tester) async {
+      await _launch(tester, _Platform());
+      tester.view.physicalSize = const Size(790, 410);
+      await tester.pumpAndSettle();
+      await _waitForGoldenHeaderIcon(tester);
+      await expectLater(
+        find.byType(Scaffold).first,
+        matchesGoldenFile('goldens/landscape-library.png'),
+      );
+      await _tap(tester, 'Продолжить →');
+      await expectLater(
+        find.byType(Scaffold).first,
+        matchesGoldenFile('goldens/landscape-night-reader.png'),
+      );
+    },
+    skip: !Platform.isWindows,
+    tags: 'windows-golden',
+  );
 
   testWidgets(
     'a running reader handles the SDK action link through its file grant',

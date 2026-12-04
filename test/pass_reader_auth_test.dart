@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
@@ -239,4 +240,91 @@ void main() {
     expect(find.text('Войти через OxwaldPass'), findsOneWidget);
     expect(find.text('Библиотека'), findsNothing);
   });
+
+  testWidgets(
+    'offline refresh retries only while foreground with a saved session',
+    (tester) async {
+      const storedKey = 'ibook.pass.session.https://pass.example.test/pass';
+      await storage.write(
+        storedKey,
+        jsonEncode({
+          'user': 'test-account',
+          'device': 'local-device',
+          'access': 'test-access',
+          'refresh': 'test-refresh',
+          'expires': now.toIso8601String(),
+        }),
+      );
+      final transport = _ReconnectAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final account = ReaderAccount(auth: transport, storage: storage);
+      addTearDown(account.dispose);
+      account.setForeground(true);
+      await account.restore();
+      expect(transport.refreshCalls, 1);
+
+      await tester.pump(const Duration(seconds: 29));
+      expect(transport.refreshCalls, 1);
+      await tester.pump(const Duration(seconds: 1));
+      expect(transport.refreshCalls, 2);
+      await tester.pump(const Duration(minutes: 1));
+      expect(
+        transport.refreshCalls,
+        2,
+        reason: 'The current reconnect request is still in flight',
+      );
+
+      account.setForeground(false);
+      transport.pendingRefresh.completeError(
+        const PassAuthFailure('server_error'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(minutes: 1));
+      expect(
+        transport.refreshCalls,
+        2,
+        reason: 'Background reader does not retry',
+      );
+
+      account.setForeground(true);
+      await tester.pump();
+      expect(transport.refreshCalls, 3, reason: 'Resuming retries immediately');
+      await account.signOut();
+      expect(transport.revokeCalls, 1);
+      expect(await storage.read(storedKey), isNull);
+      await tester.pump(const Duration(minutes: 1));
+      expect(
+        transport.refreshCalls,
+        3,
+        reason: 'There is no session to refresh after sign-out',
+      );
+    },
+  );
+}
+
+final class _ReconnectAuth extends PassReaderAuth {
+  _ReconnectAuth({
+    required super.issuer,
+    required super.channel,
+    required super.storage,
+  });
+
+  final pendingRefresh = Completer<Map<String, dynamic>>();
+  int refreshCalls = 0;
+  int revokeCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> refresh(String refreshToken) {
+    refreshCalls++;
+    if (refreshCalls == 2) return pendingRefresh.future;
+    return Future.error(const PassAuthFailure('server_error'));
+  }
+
+  @override
+  Future<void> revoke(String refreshToken) async {
+    revokeCalls++;
+  }
 }

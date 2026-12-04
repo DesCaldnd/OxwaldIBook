@@ -68,20 +68,23 @@ class _AccountGateState extends State<_AccountGate>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    widget.account.setForeground(
+      state == null || state == AppLifecycleState.resumed,
+    );
     unawaited(widget.account.restore());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.account.setForeground(false);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !widget.account.restoring) {
-      unawaited(widget.account.refresh());
-    }
+    widget.account.setForeground(state == AppLifecycleState.resumed);
   }
 
   @override

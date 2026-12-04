@@ -44,7 +44,7 @@ jobs:
           OXIBOOK_PYTHON: python3
         run: |
           flutter analyze --no-pub
-          flutter test --no-pub
+          flutter test --no-pub --exclude-tags=windows-golden
       - name: Build and verify signed APK
         shell: bash
         env:

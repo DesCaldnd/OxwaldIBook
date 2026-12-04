@@ -23,7 +23,8 @@
       "parameters": {
         "required_status_checks": [
           { "context": "Android and format checks", "integration_id": 15368 },
-          { "context": "Web reader checks", "integration_id": 15368 }
+          { "context": "Web reader checks", "integration_id": 15368 },
+          { "context": "Windows UI regression", "integration_id": 15368 }
         ],
         "strict_required_status_checks_policy": true
       }

@@ -44,10 +44,12 @@ class ReaderAccount extends ChangeNotifier {
   ReaderDeviceGrant? _grant;
   Future<void>? _refreshing;
   Future<void> _sessionWrites = Future<void>.value();
+  Timer? _reconnect;
   Timer? _passportExpiry;
   bool _restoring = true;
   bool _busy = false;
   bool _online = false;
+  bool _foreground = false;
   bool _disposed = false;
   int _operation = 0;
   String? _error;
@@ -64,6 +66,8 @@ class ReaderAccount extends ChangeNotifier {
   Uri get issuer => _auth.issuer;
   ClientChannel get channel => _auth.channel;
   String get _sessionKey => 'ibook.pass.session.$issuer';
+
+  static const _reconnectInterval = Duration(seconds: 30);
 
   static PassReaderAuth _defaultAuth(SecureStorage storage) {
     final issuer = Uri.parse(
@@ -99,6 +103,31 @@ class ReaderAccount extends ChangeNotifier {
     final base = await getApplicationSupportDirectory();
     final name = sha256.convert(utf8.encode(account));
     return Directory('${base.path}/accounts/$name').create(recursive: true);
+  }
+
+  void setForeground(bool foreground) {
+    if (_foreground == foreground || _disposed) return;
+    _foreground = foreground;
+    _scheduleReconnect();
+    if (foreground && !_restoring) unawaited(refresh());
+  }
+
+  void _scheduleReconnect() {
+    if (!_foreground ||
+        _disposed ||
+        _restoring ||
+        _busy ||
+        _online ||
+        _session == null) {
+      _reconnect?.cancel();
+      _reconnect = null;
+      return;
+    }
+    // The app may regain its connection without leaving the foreground.
+    _reconnect ??= Timer.periodic(
+      _reconnectInterval,
+      (_) => unawaited(refresh()),
+    );
   }
 
   Future<void> restore() async {
@@ -376,7 +405,14 @@ class ReaderAccount extends ChangeNotifier {
     _principal = null;
     _online = false;
     _changed();
-    await _writeSession(operation, null);
+    try {
+      await _writeSession(operation, null);
+    } on Exception {
+      if (_current(operation)) {
+        _error = 'Не удалось очистить сохранённый вход на устройстве';
+        _changed();
+      }
+    }
   }
 
   Future<void> _writeSession(int operation, _StoredSession? session) {
@@ -397,12 +433,7 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> signOut() async {
     final refresh = _session?.refresh;
     final operation = ++_operation;
-    try {
-      await _clear(operation);
-    } on Exception {
-      _error = 'Не удалось очистить сохранённый вход на устройстве';
-      _changed();
-    }
+    await _clear(operation);
     if (refresh == null) return;
     try {
       await _auth.revoke(refresh);
@@ -414,12 +445,15 @@ class ReaderAccount extends ChangeNotifier {
   bool _current(int operation) => !_disposed && _operation == operation;
 
   void _changed() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    _scheduleReconnect();
+    notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _reconnect?.cancel();
     _passportExpiry?.cancel();
     _auth.close();
     unawaited(channel.shutdown());
