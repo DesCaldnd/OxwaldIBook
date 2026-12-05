@@ -1,28 +1,31 @@
 name: CI
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   checks:
+    if: github.repository == 'DesCaldnd/OxwaldIBook'
     name: Android and format checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    runs-on: oxwaldibook-public-k3s
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - name: Prepare Linux dependencies
+        run: bash .github/ci/prepare-linux.sh flutter
       - uses: ./.github/actions/android-toolchain
+        with:
+          system-deps-preinstalled: 'true'
       - name: Verify author skill
         run: python -B -m unittest discover -s test -p 'test_*.py'
       - name: Analyze and test Android reader
@@ -30,34 +33,56 @@ jobs:
           OXIBOOK_PYTHON: python3
         run: |
           flutter analyze --no-pub
-          flutter test --no-pub --exclude-tags=windows-golden
+          flutter test --no-pub --exclude-tags=linux-golden
       - name: Build unsigned check APK
         run: flutter build apk --release --no-pub
 
   web:
+    if: github.repository == 'DesCaldnd/OxwaldIBook'
     name: Web reader checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: oxwaldibook-public-k3s
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - name: Prepare Linux dependencies
+        run: bash .github/ci/prepare-linux.sh web
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-      - name: Test HTML reader in Chrome
-        run: node --test oxibook.test.cjs
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+        id: chrome
+        with:
+          chrome-version: '158.0.8127.107'
+          no-sudo: true
+      - name: Test local HTML reader in Chrome
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          cat > "$RUNNER_TEMP/oxibook-chrome" <<'EOF'
+          #!/usr/bin/env bash
+          exec "$CHROME_PATH" --no-sandbox --disable-background-networking \
+            --host-resolver-rules='MAP * ~NOTFOUND' "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/oxibook-chrome"
+          OXIBOOK_BROWSER="$RUNNER_TEMP/oxibook-chrome" node --test oxibook.test.cjs
 
-  windows-goldens:
+  linux-goldens:
+    if: github.repository == 'DesCaldnd/OxwaldIBook'
+    # Keep the existing required GitHub status context for the migration.
     name: Windows UI regression
-    runs-on: windows-latest
+    runs-on: oxwaldibook-public-k3s
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - name: Prepare Linux dependencies and exact golden fonts
+        run: bash .github/ci/prepare-linux.sh golden
       - uses: ./.github/actions/android-toolchain
         with:
           android: 'false'
-      - name: Compare exact reader screenshots
-        run: flutter test --no-pub --tags=windows-golden test/ui/app_test.dart
+          system-deps-preinstalled: 'true'
+      - name: Compare exact Linux reader screenshots
+        run: flutter test --no-pub --tags=linux-golden test/ui/app_test.dart

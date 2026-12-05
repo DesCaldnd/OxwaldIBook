@@ -427,8 +427,8 @@ void main() {
         matchesGoldenFile('goldens/reader.png'),
       );
     },
-    skip: !Platform.isWindows,
-    tags: 'windows-golden',
+    skip: !Platform.isLinux,
+    tags: 'linux-golden',
   );
 
   testWidgets('a cold external FB2 opens directly after loading the library', (
@@ -507,8 +507,8 @@ void main() {
         matchesGoldenFile('goldens/landscape-night-reader.png'),
       );
     },
-    skip: !Platform.isWindows,
-    tags: 'windows-golden',
+    skip: !Platform.isLinux,
+    tags: 'linux-golden',
   );
 
   testWidgets(
