@@ -27,16 +27,21 @@ def command(*args):
     ).stdout.strip()
 
 
-def configuration():
+def configuration(content=None, *, minimum_build=4):
+    if content is None:
+        content = Path("pubspec.yaml").read_text(encoding="utf-8")
     version = re.findall(
         r"^version: *(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\+([1-9][0-9]{0,9}) *$",
-        Path("pubspec.yaml").read_text(encoding="utf-8"), re.MULTILINE,
+        content, re.MULTILINE,
     )
     if len(version) != 1:
         raise ValueError("Set one stable version and explicit Android build number in pubspec.yaml.")
     *parts, build = version[0]
-    if not 3 < int(build) <= 2100000000:
-        raise ValueError("Android build number must exceed the existing build 3 and be at most 2100000000.")
+    if not minimum_build <= int(build) <= 2100000000:
+        raise ValueError(
+            f"Android build number must exceed the existing build {minimum_build - 1} "
+            "and be at most 2100000000."
+        )
     return ".".join(parts), build
 
 
@@ -105,16 +110,18 @@ def verify_artifact(dist, version, build):
     return commit
 
 
-def publish(dist, version, build):
+def publish(dist, version, build, *, require_public=False):
     commit = verify_artifact(dist, version, build)
     tag = "v" + version
-    if command("gh", "api", "repos/" + REPO, "--jq", ".private == false and .permissions.push == true") != "true":
-        raise ValueError("The release requires Contents write access to the public OxwaldIBook repo.")
+    if command("gh", "api", "repos/" + REPO, "--jq", ".private == false") != "true":
+        raise ValueError("The release requires the public OxwaldIBook repo.")
     tag_sha = command(
         "gh", "api", "--paginate", f"repos/{REPO}/git/matching-refs/tags/{tag}",
         "--jq", f'.[] | select(.ref == "refs/tags/{tag}") | .object.sha',
     )
     if not tag_sha:
+        if require_public:
+            raise ValueError(f"{tag} no longer points to the audited release.")
         if command("gh", "api", f"repos/{REPO}/commits/main", "--jq", ".sha") != commit:
             raise ValueError("Only the current reviewed main can start a release.")
         command("gh", "api", f"repos/{REPO}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={commit}")
@@ -126,6 +133,8 @@ def publish(dist, version, build):
         f'.[] | select(.tag_name == "{tag}") | if .prerelease then "prerelease" '
         'elif .draft then "draft" else "public" end',
     )
+    if require_public and state != "public":
+        raise ValueError(f"{tag} is no longer a public stable release.")
     release = (tag, "--repo", REPO)
     if not state:
         command("gh", "release", "create", *release, "--title", f"OxwaldIBook {tag}",

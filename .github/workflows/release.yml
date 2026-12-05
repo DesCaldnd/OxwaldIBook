@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [pubspec.yaml]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Publish the stable version or verify OIDC and the original signer without publishing
+        type: choice
+        options: [release, probe]
+        default: release
+      expected_revision:
+        description: Optional full SHA to confirm the revision of the main workflow run
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oxwaldibook-android-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Resolve approved release source
+    if: >-
+      github.repository_id == '1482495283' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '77827817' && github.triggering_actor == 'DesCaldnd'
+    runs-on: oxwaldibook-public-k3s
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install verified GitHub CLI
+        if: inputs.operation != 'probe'
+        run: bash .github/ci/setup-release-gh.sh
+      - name: Decide whether to build or resume
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          if [[ -n "$EXPECTED_REVISION" && "$EXPECTED_REVISION" != "$GITHUB_SHA" ]]; then
+            echo 'Manual release revision must match this run.' >&2
+            exit 1
+          fi
+          if [[ "$OPERATION" == probe ]]; then
+            mode=probe
+          else
+            mode=$(python -B -m tools.publish_automated_release plan)
+          fi
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish original-signed Android release
+    needs: preflight
+    if: >-
+      github.repository_id == '1482495283' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '77827817' && github.triggering_actor == 'DesCaldnd' &&
+      contains(fromJSON('["package", "existing", "probe"]'), needs.preflight.outputs.mode)
+    runs-on: oxwaldibook-public-k3s
+    timeout-minutes: 70
+    environment: android-release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      RELEASE_MODE: ${{ needs.preflight.outputs.mode }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Verify the reviewed workflow identity with OxwaldPass
+        run: python -B -m tools.publish_automated_release probe
+      - name: Install verified GitHub CLI
+        if: env.RELEASE_MODE != 'probe'
+        run: bash .github/ci/setup-release-gh.sh
+      - name: Recheck the release before using the signer
+        if: env.RELEASE_MODE != 'probe'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode=$(python -B -m tools.publish_automated_release plan)
+          printf 'RELEASE_MODE=%s\n' "$mode" >> "$GITHUB_ENV"
+      - name: Prepare Linux dependencies
+        if: env.RELEASE_MODE != 'skip'
+        run: bash .github/ci/prepare-linux.sh flutter
+      - uses: ./.github/actions/android-toolchain
+        if: env.RELEASE_MODE != 'skip'
+        with:
+          apk-verifier-only: ${{ env.RELEASE_MODE == 'existing' }}
+          system-deps-preinstalled: 'true'
+          flutter-cache: 'false'
+      - name: Prepare the verified Gradle distribution and build universal APK
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
+        run: |
+          export GRADLE_USER_HOME="$RUNNER_TEMP/ibook-gradle"
+          bash tools/prepare_android_gradle.sh
+          flutter build apk --release --no-pub
+      - name: Sign APK and detached sidecar with the original certificate
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
+        env:
+          IBOOK_KEYSTORE_BASE64: ${{ secrets.IBOOK_RELEASE_KEYSTORE_BASE64 }}
+          IBOOK_STORE_PASSWORD: ${{ secrets.IBOOK_RELEASE_STORE_PASSWORD }}
+        run: |
+          test -n "$IBOOK_KEYSTORE_BASE64" && test -n "$IBOOK_STORE_PASSWORD"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/ibook-original.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$IBOOK_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset IBOOK_KEYSTORE_BASE64
+          dist="$RUNNER_TEMP/ibook-release"
+          mkdir "$dist"
+          filename=OxwaldIBook-android.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks-type PKCS12 \
+            --ks "$keystore" --ks-pass env:IBOOK_STORE_PASSWORD \
+            --v4-signing-enabled false --out "$dist/$filename" \
+            build/app/outputs/flutter-apk/app-release.apk
+          java tools/AndroidReleaseSignature.java sign "$keystore" "$dist/$filename" "$dist/$filename.sig"
+          unset IBOOK_STORE_PASSWORD
+          (cd "$dist" && sha256sum "$filename" > SHA256SUMS)
+          git rev-parse --verify HEAD > "$dist/SOURCE_COMMIT"
+      - name: Verify the original-signed release bundle
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
+        run: |
+          dist="$RUNNER_TEMP/ibook-release"
+          version_and_build=$(python -B tools/publish_github_release.py version)
+          read -r version build <<< "$version_and_build"
+          python -B tools/publish_github_release.py verify-apk "$dist/OxwaldIBook-android.apk" "$version" "$build"
+          dart run tools/release.dart verify "$dist"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: env.RELEASE_MODE == 'package'
+        with:
+          name: ibook-signed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ibook-release/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish immutable GitHub assets and register the same release in OxwaldPass
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'existing'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          operation=publish
+          if [[ "$RELEASE_MODE" == existing ]]; then operation=existing; fi
+          python -B -m tools.publish_automated_release "$operation" --dist "$RUNNER_TEMP/ibook-release"
+      - name: Remove unpublished signing probe output
+        if: always() && env.RELEASE_MODE == 'probe'
+        run: |
+          dist="$RUNNER_TEMP/ibook-release"
+          if [[ -d "$dist" ]]; then
+            rm -f -- "$dist"/{OxwaldIBook-android.apk,OxwaldIBook-android.apk.sig,SHA256SUMS,SOURCE_COMMIT}
+            rmdir -- "$dist"
+          fi
