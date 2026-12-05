@@ -1,9 +1,10 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from urllib.error import HTTPError
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from tools import publish_automated_release as release
@@ -12,12 +13,20 @@ from tools import publish_github_release as github
 
 SOURCE = "1" * 40
 OLDER = "2" * 40
+PUBLIC = "93.184.216.34"
 
 
 class Response(io.BytesIO):
     def __init__(self, status, content=b""):
         super().__init__(content)
         self.status = status
+
+
+def dns_response(*addresses):
+    return Response(200, json.dumps({
+        "Status": 0,
+        "Answer": [{"name": "oxwald.ru.", "type": 1, "data": address} for address in addresses],
+    }).encode())
 
 
 class AutomatedReleaseTest(unittest.TestCase):
@@ -36,6 +45,7 @@ class AutomatedReleaseTest(unittest.TestCase):
 
     def test_retries_pass_with_fresh_token_and_identical_payload(self):
         requests = []
+        posts = []
         pauses = []
         payload = {"sourceSha": SOURCE, "buildNumber": 5}
         env = {
@@ -45,26 +55,27 @@ class AutomatedReleaseTest(unittest.TestCase):
         }
 
         def fake_open(request, *, timeout):
+            if request.full_url == release.PASS_PUBLIC_DNS:
+                return dns_response(PUBLIC)
             requests.append(request)
-            if request.get_method() == "GET":
-                current = (len(requests) + 1) // 2
-                return Response(200, json.dumps({"value": f"header.payload.token{current}"}).encode())
-            if len(requests) == 2:
-                raise HTTPError(request.full_url, 503, "not visible", {}, None)
-            return Response(200)
+            return Response(200, json.dumps({"value": f"header.payload.token{len(requests)}"}).encode())
 
-        release.register(payload, open_request=fake_open, sleep=pauses.append, env=env)
+        def fake_send(endpoint, body, token, address):
+            posts.append((endpoint, json.loads(body), token, address))
+            return 503 if len(posts) == 1 else 200
+
+        release.register(payload, open_request=fake_open, send=fake_send, sleep=pauses.append, env=env)
         self.assertEqual(pauses, [2])
-        self.assertEqual(len(requests), 4)
-        for index in (0, 2):
-            self.assertEqual(parse_qs(urlsplit(requests[index].full_url).query), {
+        self.assertEqual(len(requests), 2)
+        for request in requests:
+            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {
                 "api-version": ["2"], "audience": [release.ENDPOINT],
             })
-            self.assertEqual(requests[index].get_header("Authorization"), "Bearer request-token")
-            self.assertEqual(requests[index + 1].full_url, release.ENDPOINT)
-            self.assertEqual(json.loads(requests[index + 1].data), payload)
-        self.assertEqual(requests[1].get_header("Authorization"), "Bearer header.payload.token1")
-        self.assertEqual(requests[3].get_header("Authorization"), "Bearer header.payload.token2")
+            self.assertEqual(request.get_header("Authorization"), "Bearer request-token")
+        self.assertEqual(posts, [
+            (release.ENDPOINT, payload, "header.payload.token1", PUBLIC),
+            (release.ENDPOINT, payload, "header.payload.token2", PUBLIC),
+        ])
 
     def test_probe_uses_same_audience_and_no_release_metadata(self):
         env = {
@@ -72,31 +83,72 @@ class AutomatedReleaseTest(unittest.TestCase):
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token",
         }
         calls = []
+        posts = []
 
         def fake_open(request, *, timeout):
+            if request.full_url == release.PASS_PUBLIC_DNS:
+                return dns_response(PUBLIC)
             calls.append(request)
-            if len(calls) == 1:
-                return Response(200, b'{"value":"head.payload.signature"}')
-            return Response(204)
+            return Response(200, b'{"value":"head.payload.signature"}')
 
-        release.register({"sourceSha": SOURCE}, probe=True, open_request=fake_open, env=env)
+        def fake_send(endpoint, body, token, address):
+            posts.append((endpoint, json.loads(body), token, address))
+            return 204
+
+        release.register({"sourceSha": SOURCE}, probe=True, open_request=fake_open, send=fake_send, env=env)
         self.assertEqual(parse_qs(urlsplit(calls[0].full_url).query)["audience"], [release.ENDPOINT])
-        self.assertEqual(calls[1].full_url, release.ENDPOINT + "/verify")
-        self.assertEqual(json.loads(calls[1].data), {"sourceSha": SOURCE})
+        self.assertEqual(posts, [(release.ENDPOINT + "/verify", {"sourceSha": SOURCE},
+                                  "head.payload.signature", PUBLIC)])
 
-    def test_conflict_does_not_retry_or_print_remote_response(self):
+    def test_conflict_and_redirect_do_not_retry_or_disclose_the_response(self):
         env = {
             "ACTIONS_ID_TOKEN_REQUEST_URL": "https://pipelines.actions.githubusercontent.com/idtoken",
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token",
         }
 
         def fake_open(request, *, timeout):
-            if request.get_method() == "GET":
-                return Response(200, b'{"value":"head.payload.signature"}')
-            raise HTTPError(request.full_url, 409, "server details", {}, None)
+            if request.full_url == release.PASS_PUBLIC_DNS:
+                return dns_response(PUBLIC)
+            return Response(200, b'{"value":"head.payload.signature"}')
 
-        with self.assertRaisesRegex(ValueError, "^Release identity request failed with HTTP 409\\.$"):
-            release.register({}, open_request=fake_open, sleep=self.fail, env=env)
+        for status in (302, 409):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                ValueError, rf"^Release identity request failed with HTTP {status}[.]$",
+            ):
+                release.register({}, open_request=fake_open, send=lambda *_: status, sleep=self.fail, env=env)
+
+    def test_dns_rejects_private_reserved_and_invalid_answers_before_token_request(self):
+        for address, expected in (
+            ("192.168.10.1", "public IPv4"),
+            ("127.0.0.1", "public IPv4"),
+            ("224.0.0.1", "public IPv4"),
+            ("2001:4860:4860::8888", "Invalid public DNS"),
+            ("wrong", "Invalid public DNS"),
+        ):
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError, expected):
+                def fake_open(request, *, timeout):
+                    self.assertEqual(request.full_url, release.PASS_PUBLIC_DNS)
+                    self.assertFalse(request.has_header("Authorization"))
+                    return dns_response(PUBLIC, address)
+
+                release.register({}, open_request=fake_open, send=self.fail, sleep=self.fail)
+        with self.assertRaisesRegex(ValueError, "Invalid public DNS"):
+            release.public_pass_ipv4(lambda *_args, **_kw: Response(200, b"wrong response"))
+
+    def test_curl_preserves_tls_host_pins_address_and_keeps_token_only_in_stdin(self):
+        token = "head.payload.signature"
+        with patch("tools.publish_automated_release.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="302", stderr="")
+            self.assertEqual(release.pass_request(release.ENDPOINT, b"{}", token, PUBLIC), 302)
+            args = run.call_args.args[0]
+            self.assertEqual(args[-1], release.ENDPOINT)
+            self.assertIn(f"oxwald.ru:443:{PUBLIC}", args)
+            self.assertNotIn("--insecure", args)
+            self.assertNotIn("--location", args)
+            self.assertNotIn(token, " ".join(args))
+            self.assertEqual(run.call_args.kwargs["input"], f"Authorization: Bearer {token}\n")
+        with self.assertRaisesRegex(ValueError, "Unexpected OxwaldPass HTTPS"):
+            release.pass_request("https://example.com/", b"{}", token, PUBLIC)
 
     def test_github_token_request_is_kept_on_https_and_exact_domain(self):
         for endpoint in (

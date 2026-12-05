@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,9 @@ import zipfile
 from tools import publish_github_release as github
 
 
-ENDPOINT = "https://oxwald.ru/pass/releases/oxwald.ibook"
+PASS_HOST = "oxwald.ru"
+ENDPOINT = f"https://{PASS_HOST}/pass/releases/oxwald.ibook"
+PASS_PUBLIC_DNS = f"https://dns.google/resolve?name={PASS_HOST}&type=A"
 REVISION = re.compile(r"[0-9a-f]{40}")
 RETRY_DELAYS = (0, 2, 5, 10)
 
@@ -125,7 +128,52 @@ def get_token(open_request, env):
     return token
 
 
-def register(payload, *, probe=False, open_request=None, sleep=time.sleep, env=os.environ):
+def public_pass_ipv4(open_request):
+    with open_request(urllib.request.Request(PASS_PUBLIC_DNS), timeout=12) as response:
+        body = response.read(32_769)
+    if len(body) > 32_768:
+        raise ValueError("The public DNS response is too large.")
+    try:
+        result = json.loads(body)
+        if result["Status"] != 0:
+            raise urllib.error.URLError("Public DNS temporarily unavailable.")
+        values = [
+            ipaddress.IPv4Address(record["data"]) for record in result["Answer"]
+            if record["type"] == 1 and record["name"].lower() == PASS_HOST + "."
+            and isinstance(record["data"], str)
+        ]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError("Invalid public DNS response for OxwaldPass.") from None
+    if not values or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in values):
+        raise ValueError("OxwaldPass public DNS did not yield a public IPv4 route.")
+    return str(values[0])
+
+
+def pass_request(endpoint, body, token, address):
+    if endpoint not in (ENDPOINT, ENDPOINT + "/verify"):
+        raise ValueError("Unexpected OxwaldPass HTTPS endpoint.")
+    # ARC's local DNS can select a LAN address. Pin only this connection to
+    # the public address while curl still verifies TLS for oxwald.ru.
+    result = subprocess.run(
+        [
+            "curl", "--disable", "--silent", "--show-error", "--noproxy", "*",
+            "--proto", "=https", "--connect-timeout", "8", "--max-time", "35",
+            "--resolve", f"{PASS_HOST}:443:{address}",
+            "--header", "@-", "--header", "Content-Type: application/json",
+            "--data-raw", body.decode("ascii"), "--output", os.devnull,
+            "--write-out", "%{http_code}", endpoint,
+        ],
+        input="Authorization: Bearer " + token + "\n",
+        capture_output=True, encoding="utf-8", timeout=40, check=False,
+    )
+    if result.returncode in (5, 6, 7, 28, 52, 55, 56):
+        raise urllib.error.URLError("OxwaldPass public HTTPS temporarily unavailable.")
+    if result.returncode or not re.fullmatch(r"[1-5][0-9]{2}", result.stdout):
+        raise ValueError("OxwaldPass public HTTPS verification failed.")
+    return int(result.stdout)
+
+
+def register(payload, *, probe=False, open_request=None, send=pass_request, sleep=time.sleep, env=os.environ):
     if open_request is None:
         open_request = urllib.request.build_opener(NoRedirect()).open
     endpoint = ENDPOINT + "/verify" if probe else ENDPOINT
@@ -135,21 +183,19 @@ def register(payload, *, probe=False, open_request=None, sleep=time.sleep, env=o
         if delay:
             sleep(delay)
         try:
+            address = public_pass_ipv4(open_request)
             token = get_token(open_request, env)
-            request = urllib.request.Request(endpoint, data=body, headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            }, method="POST")
-            with open_request(request, timeout=35) as response:
-                if response.status != expected_status:
-                    raise ValueError(f"OxwaldPass returned unexpected HTTP {response.status}.")
-            return
+            status = send(endpoint, body, token, address)
+            if status == expected_status:
+                return
+            if status not in (429, 503):
+                raise ValueError(f"Release identity request failed with HTTP {status}.")
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
             if status not in (429, 503):
                 raise ValueError(f"Release identity request failed with HTTP {status}.") from None
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, subprocess.TimeoutExpired):
             pass
     raise ValueError("Release identity request temporarily unavailable after multiple attempts.")
 
