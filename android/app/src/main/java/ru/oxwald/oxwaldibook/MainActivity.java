@@ -67,6 +67,7 @@ public final class MainActivity extends FlutterActivity {
     private boolean immersive;
     private MethodChannel readerChannel;
     private ReaderSsoBridge readerSso;
+    private ReaderPasskeyBridge readerPasskeys;
     private final ArrayDeque<ExternalOpen> externalOpens = new ArrayDeque<>();
 
     private static final class ExternalOpen {
@@ -134,12 +135,15 @@ public final class MainActivity extends FlutterActivity {
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         readerChannel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), CHANNEL);
+        readerPasskeys = new ReaderPasskeyBridge(this);
         readerChannel.setMethodCallHandler(this::handleCall);
         readerSso = new ReaderSsoBridge(this, engine.getDartExecutor().getBinaryMessenger());
     }
 
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        readerPasskeys.cancel();
+        readerPasskeys = null;
         readerSso.close();
         readerSso = null;
         readerChannel.setMethodCallHandler(null);
@@ -222,6 +226,14 @@ public final class MainActivity extends FlutterActivity {
 
     private void handleCall(MethodCall call, MethodChannel.Result result) {
         switch (call.method) {
+            case "authenticatePasskey":
+                readerPasskeys.authenticate(call.argument("options"),
+                        Boolean.TRUE.equals(call.argument("immediate")), result);
+                return;
+            case "cancelPasskey":
+                readerPasskeys.cancel();
+                result.success(null);
+                return;
             case "readerBuildNumber":
                 try {
                     result.success(ReaderUpdateInstaller.installedVersion(this));
@@ -229,15 +241,21 @@ public final class MainActivity extends FlutterActivity {
                     result.error("version_unavailable", "Cannot read the installed version", null);
                 }
                 return;
+            case "verifyReaderRelease":
+                byte[] releaseDigest = call.argument("digest");
+                byte[] releaseSignature = call.argument("signature");
+                runStorage(result, () -> ReaderUpdateInstaller.verifyRelease(this, releaseDigest, releaseSignature));
+                return;
             case "installReaderUpdate":
-                if (!(call.arguments instanceof Number)) {
+                Number candidateBuild = call.argument("build");
+                String candidateVersion = call.argument("version");
+                if (candidateBuild == null || candidateVersion == null) {
                     result.error("invalid_update", "Missing update version", null);
                     return;
                 }
-                final long expectedVersion = ((Number) call.arguments).longValue();
                 STORAGE.execute(() -> {
                     try {
-                        final File apk = ReaderUpdateInstaller.validate(this, expectedVersion);
+                        final File apk = ReaderUpdateInstaller.validate(this, candidateBuild.longValue(), candidateVersion);
                         runOnUiThread(() -> {
                             try {
                                 result.success(ReaderUpdateInstaller.launch(this, apk));

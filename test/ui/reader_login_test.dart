@@ -7,8 +7,10 @@ import 'package:oxwaldibook/ui/styles.dart';
 class _LoginAccount extends ReaderAccount {
   bool offer = true;
   bool secondFactorRequired = false;
+  ReaderPasskeyStage? _stage;
   int automaticAttempts = 0;
   int cancellations = 0;
+  final brokerRequests = <bool>[];
   final manualPasskeys = <String?>[];
   final passwordRequests = <(String, String, String?)>[];
 
@@ -17,12 +19,26 @@ class _LoginAccount extends ReaderAccount {
 
   @override
   bool get needsTotp => secondFactorRequired;
+  @override
+  bool get busy => _stage != null;
+  @override
+  ReaderPasskeyStage? get passkeyStage => _stage;
+
+  void showStage(ReaderPasskeyStage stage) {
+    _stage = stage;
+    notifyListeners();
+  }
 
   @override
   Future<void> tryAvailableCredential() async {
     automaticAttempts++;
     offer = false;
     notifyListeners();
+  }
+
+  @override
+  Future<void> signIn({bool qrOnly = false}) async {
+    brokerRequests.add(qrOnly);
   }
 
   @override
@@ -79,6 +95,68 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'puts OxwaldPass first and keeps lower-emphasis fallback controls',
+    (tester) async {
+      final account = _LoginAccount()..offer = false;
+      addTearDown(account.dispose);
+      final semantics = tester.ensureSemantics();
+      await _launch(tester, account);
+
+      final primary = find.widgetWithText(
+        FilledButton,
+        'Войти через OxwaldPass',
+      );
+      final password = find.widgetWithText(OutlinedButton, 'Войти');
+      final passkey = find.widgetWithText(TextButton, 'Войти с ключом доступа');
+      final qr = find.widgetWithText(
+        TextButton,
+        'Войти по QR-коду с другого устройства',
+      );
+      try {
+        expect(find.bySemanticsLabel('Войти через OxwaldPass'), findsOneWidget);
+      } finally {
+        semantics.dispose();
+      }
+      expect(tester.getSize(primary).height, greaterThanOrEqualTo(56));
+      expect(
+        tester.getTopLeft(primary).dy,
+        lessThan(tester.getTopLeft(_field('identifier')).dy),
+      );
+      expect(
+        tester.getTopLeft(password).dy,
+        lessThan(tester.getTopLeft(passkey).dy),
+      );
+      expect(tester.getTopLeft(passkey).dy, lessThan(tester.getTopLeft(qr).dy));
+
+      await _press(tester, 'Войти через OxwaldPass');
+      await _press(tester, 'Войти по QR-коду с другого устройства');
+      expect(account.brokerRequests, [false, true]);
+
+      account.showStage(ReaderPasskeyStage.requesting);
+      await tester.pump();
+      for (final finder in [primary, password, passkey, qr]) {
+        expect(tester.widget<ButtonStyleButton>(finder).onPressed, isNull);
+      }
+      expect(find.text('Отмена'), findsOneWidget);
+    },
+  );
+
+  testWidgets('distinguishes Android selection from approved session waiting', (
+    tester,
+  ) async {
+    final account = _LoginAccount()..offer = false;
+    addTearDown(account.dispose);
+    await _launch(tester, account);
+    account.showStage(ReaderPasskeyStage.choosing);
+    await tester.pump();
+    expect(find.text('Подтвердите выбор ключа в Android'), findsOneWidget);
+    account.showStage(ReaderPasskeyStage.waitingForToken);
+    await tester.pump();
+    expect(find.text('Ключ подтверждён. Получаем сеанс'), findsOneWidget);
+    expect(find.text('Подтвердите выбор ключа в Android'), findsNothing);
+  });
+
   testWidgets(
     'offers the saved credential automatically once and keeps manual entry',
     (tester) async {

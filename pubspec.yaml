@@ -1,7 +1,7 @@
 name: oxwaldibook
 description: Читалка интерактивных книг OxwaldIBook.
 publish_to: none
-version: 1.1.0+2
+version: 1.2.1+4
 
 environment:
   sdk: ^3.13.0
@@ -51,7 +51,6 @@ dependencies:
       ref: dd3f00324040eda3288f2f1a7b43f4ac9809aaf1
       path: dart/oxwald_vault
   path_provider: ^2.1.5
-  passkeys: 2.24.2
   qr_flutter: ^4.1.0
   xml: ^6.6.1
 

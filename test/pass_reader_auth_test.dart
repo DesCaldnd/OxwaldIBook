@@ -475,11 +475,334 @@ void main() {
       );
     },
   );
+
+  test('manual Android cancellation is reported on the login screen', () async {
+    final transport = _SavedPasskeyAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final credentials = _ImmediateCredential(
+      relyingPartyId: issuer.host,
+      issue: ReaderCredentialIssue.cancelled,
+    );
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    await account.signInWithPasskey();
+    expect(account.error, 'Выбор ключа отменён. Попробуйте ещё раз');
+    expect(account.passkeyStage, isNull);
+    expect(transport.approvals, 0);
+  });
+
+  testWidgets(
+    'discoverable and older Pass options require a UUID even with typed login',
+    (tester) async {
+      final transport = _SavedPasskeyAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final credentials = _ReturnedCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+
+      for (final (identifier, handle) in [
+        (null, null),
+        ('reader@example.test', null),
+        ('reader@example.test', 'null'),
+        ('reader@example.test', 'dXNlcg'),
+        ('reader@example.test', '${'a' * 21}!'),
+      ]) {
+        credentials.userHandle = handle;
+        await account.signInWithPasskey(identifier: identifier);
+        expect(
+          account.error,
+          contains('Выберите другой ключ или войдите с паролем'),
+        );
+        expect(transport.identifier, identifier);
+        expect(transport.approvals, 0);
+      }
+
+      credentials.userHandle = _base64(List<int>.filled(16, 5));
+      final signIn = account.signInWithPasskey(
+        identifier: 'reader@example.test',
+      );
+      await tester.pump();
+      expect(transport.identifier, 'reader@example.test');
+      expect(transport.approvals, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      await tester.pump(const Duration(seconds: 4));
+      expect(transport.polls, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(transport.polls, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      await tester.pump(const Duration(seconds: 5));
+      await signIn;
+      expect(transport.polls, 2);
+      expect(account.error, 'OxwaldPass не завершил выдачу сеанса');
+      expect(account.passkeyStage, isNull);
+    },
+  );
+
+  testWidgets(
+    'named ceremony allows a missing handle only for an offered credential',
+    (tester) async {
+      final transport = _SavedPasskeyAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      )..allowedCredentials = ['aWQ='];
+      final credentials = _ReturnedCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+
+      credentials.rawId = 'bm90LW9mZmVyZWQ';
+      await account.signInWithPasskey(identifier: 'reader@example.test');
+      expect(account.error, contains('Выбранный ключ не подходит'));
+      expect(transport.approvals, 0);
+
+      credentials.rawId = 'aWQ';
+      await account.signInWithPasskey();
+      expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
+      expect(transport.approvals, 0);
+
+      credentials.userHandle = 'dXNlcg';
+      await account.signInWithPasskey(identifier: 'reader@example.test');
+      expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
+      expect(transport.approvals, 0);
+
+      credentials.userHandle = null;
+      final signIn = account.signInWithPasskey(
+        identifier: 'reader@example.test',
+      );
+      await tester.pump();
+      expect(transport.approvals, 1);
+      expect(account.passkeyStage, ReaderPasskeyStage.waitingForToken);
+      account.cancelSignIn();
+      await tester.pump(const Duration(seconds: 5));
+      await signIn;
+    },
+  );
+
+  test(
+    'trusted Pass broker uses one automatic consent and a scoped PKCE exchange',
+    () async {
+      final bridge = _BrokerBridgeFixture()..code = 'one-time-code';
+      final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+      final transport = _BrokerAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+      await account.tryAvailableCredential();
+      await account.tryAvailableCredential();
+
+      final request = bridge.requests.single;
+      expect(request.packageName, 'ru.oxwald.pass');
+      expect(request.action, 'ru.oxwald.pass.ACTION_SSO_AUTH');
+      expect(request.clientId, 'oxwald.ibook');
+      expect(request.scopes, ['openid', 'profile', 'email']);
+      expect(request.state, matches(r'^[A-Za-z0-9_-]{32}$'));
+      expect(request.codeChallengeMethod, 'S256');
+      final (code, verifier, redirect) = transport.exchanges.single;
+      expect(code, 'one-time-code');
+      expect(redirect, 'oxwald-sso://android');
+      expect(
+        (await PkceChallenge.fromVerifier(verifier)).codeChallenge,
+        request.codeChallenge,
+      );
+      expect(account.userId, 'test-user');
+      expect(transport.grantCount, 0);
+      expect(credentials.immediateAttempts, isEmpty);
+
+      await account.signOut();
+      final restored = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(restored.dispose);
+      await restored.restore();
+      await restored.tryAvailableCredential();
+      expect(restored.isAuthenticated, isFalse);
+      expect(bridge.requests, hasLength(1));
+      await restored.signIn();
+      expect(bridge.requests, hasLength(2));
+      expect(restored.userId, 'test-user');
+    },
+  );
+
+  test('broker cancellation and invalid state never exchange a code or start another chooser', () async {
+    final bridge = _BrokerBridgeFixture();
+    final transport = _BrokerAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+      bridge: bridge,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    await account.tryAvailableCredential();
+    expect(bridge.requests, hasLength(1));
+    expect(transport.exchanges, isEmpty);
+    expect(credentials.immediateAttempts, isEmpty);
+
+    bridge.code = 'one-time-code';
+    bridge.invalidState = true;
+    await account.signIn();
+    expect(transport.exchanges, isEmpty);
+    bridge.invalidState = false;
+    bridge.redirect = 'https://other.invalid';
+    await account.signIn();
+    expect(transport.exchanges, isEmpty);
+    expect(transport.grantCount, 0);
+  });
+
+  test(
+    'an untrusted Pass package never gets an IBook authorization request',
+    () async {
+      final bridge = _BrokerBridgeFixture()..certificate = 'different';
+      final transport = _BrokerAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+      await account.tryAvailableCredential();
+      expect(bridge.requests, isEmpty);
+      expect(transport.exchanges, isEmpty);
+      expect(credentials.immediateAttempts, [true]);
+    },
+  );
+}
+
+final class _BrokerBridgeFixture implements AndroidSsoBridge {
+  String? certificate =
+      '66a3c263bc295c3194204e1917f9c8c25b22580fa791e97932d190f248cee87e';
+  String? code;
+  bool invalidState = false;
+  String redirect = 'oxwald-sso://android';
+  final requests = <AndroidSsoRequest>[];
+
+  @override
+  Future<bool> isPackageInstalled(String packageName) async =>
+      packageName == 'ru.oxwald.pass';
+
+  @override
+  Future<String?> getPackageSigningCertSha256(String packageName) async =>
+      certificate;
+
+  @override
+  Future<AndroidSsoResult?> launchSsoIntent(AndroidSsoRequest request) async {
+    requests.add(request);
+    final accepted = code;
+    if (accepted == null) return null;
+    return AndroidSsoResult(
+      authorizationCode: accepted,
+      state: invalidState ? 'other-state' : request.state,
+      redirectUri: redirect,
+    );
+  }
+}
+
+final class _BrokerAuth extends _SavedPasskeyAuth {
+  _BrokerAuth({
+    required super.issuer,
+    required super.channel,
+    required super.storage,
+  });
+
+  final exchanges = <(String, String, String)>[];
+
+  @override
+  Future<Map<String, dynamic>> exchange(
+    String code,
+    String verifier,
+    String redirectUri,
+  ) async {
+    exchanges.add((code, verifier, redirectUri));
+    return {
+      'access_token': 'test-access',
+      'refresh_token': 'test-refresh',
+      'expires_in': 300,
+    };
+  }
+
+  @override
+  Future<AuthPrincipal> principal(
+    String jwt,
+    String deviceId, {
+    required bool online,
+  }) async => AuthPrincipal.fromJson({
+    'user_id': 'test-user',
+    'device_id': deviceId,
+    'app_id': 'oxwald.ibook',
+    'app_tier': 'ECOSYSTEM',
+    'email': 'reader@example.test',
+  });
+
+  @override
+  Future<String> getOrRegisterDevice(
+    String token,
+    String userId,
+    List<int> publicKey,
+  ) async => 'test-device';
+
+  @override
+  Future<proto.OfflinePassport> issuePassport(
+    String token,
+    String deviceId,
+  ) async => throw const PassAuthFailure('server_error');
+
+  @override
+  Future<void> revoke(String refreshToken) async {}
 }
 
 final class _ImmediateCredential extends ReaderCredentials {
-  _ImmediateCredential({required super.relyingPartyId});
+  _ImmediateCredential({
+    required super.relyingPartyId,
+    this.issue = ReaderCredentialIssue.unavailable,
+  });
 
+  final ReaderCredentialIssue issue;
   final immediateAttempts = <bool>[];
 
   @override
@@ -491,8 +814,31 @@ final class _ImmediateCredential extends ReaderCredentials {
     required bool immediatelyAvailable,
   }) async {
     immediateAttempts.add(immediatelyAvailable);
-    throw const ReaderCredentialException(ReaderCredentialIssue.unavailable);
+    throw ReaderCredentialException(issue);
   }
+}
+
+final class _ReturnedCredential extends ReaderCredentials {
+  _ReturnedCredential({required super.relyingPartyId});
+
+  String? userHandle;
+  String rawId = 'aWQ';
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<Map<String, dynamic>> assertion(
+    Map<String, dynamic> publicKey, {
+    required bool immediatelyAvailable,
+  }) async => {
+    'id': 'test-credential',
+    'rawId': rawId,
+    'response': {
+      'authenticatorData': 'dGVzdA',
+      if (userHandle case final handle?) 'userHandle': handle,
+    },
+  };
 }
 
 final class _SavedPasskeyAuth extends PassReaderAuth {
@@ -503,6 +849,10 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
   });
 
   int grantCount = 0;
+  int approvals = 0;
+  int polls = 0;
+  String? identifier;
+  List<String> allowedCredentials = const [];
 
   @override
   Future<ReaderDeviceGrant> authorizeDevice() async {
@@ -520,11 +870,35 @@ final class _SavedPasskeyAuth extends PassReaderAuth {
   Future<ReaderPasskeyChallenge> beginDevicePasskey(
     ReaderDeviceGrant grant, {
     String? identifier,
-  }) async => ReaderPasskeyChallenge('test-ceremony', {
-    'rpId': issuer.host,
-    'challenge': 'example',
-    'userVerification': 'required',
-  });
+  }) async {
+    this.identifier = identifier;
+    return ReaderPasskeyChallenge('test-ceremony', {
+      'rpId': issuer.host,
+      'challenge': 'example',
+      'userVerification': 'required',
+      if (allowedCredentials.isNotEmpty)
+        'allowCredentials': [
+          for (final id in allowedCredentials) {'id': id, 'type': 'public-key'},
+        ],
+    });
+  }
+
+  @override
+  Future<void> approveDeviceWithPasskey(
+    ReaderDeviceGrant grant,
+    ReaderPasskeyChallenge challenge,
+    Map<String, dynamic> assertion,
+  ) async {
+    approvals++;
+  }
+
+  @override
+  Future<Map<String, dynamic>> poll(String code) async {
+    polls++;
+    throw PassAuthFailure(
+      polls == 1 ? 'authorization_pending' : 'server_error',
+    );
+  }
 }
 
 final class _ReconnectAuth extends PassReaderAuth {

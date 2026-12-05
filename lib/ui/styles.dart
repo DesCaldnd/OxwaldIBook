@@ -213,12 +213,14 @@ class Tile extends StatelessWidget {
     super.key,
     required this.icon,
     this.onTap,
+    this.onLongPress,
     this.action,
   });
   final String title;
   final String subtitle;
   final IconData icon;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Widget? action;
 
   @override
@@ -247,6 +249,7 @@ class Tile extends StatelessWidget {
         trailing:
             action ?? (onTap == null ? null : const Icon(Icons.chevron_right)),
         onTap: onTap,
+        onLongPress: onLongPress,
       ),
     ),
   );

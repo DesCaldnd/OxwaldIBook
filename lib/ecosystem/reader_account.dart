@@ -15,6 +15,20 @@ import '../platform/reader_credentials.dart';
 import 'pass_reader_auth.dart';
 import 'reader_identity.dart';
 
+enum ReaderPasskeyStage {
+  requesting,
+  choosing,
+  confirming,
+  waitingForToken,
+  openingSession,
+}
+
+const _passBrokerPackage = 'ru.oxwald.pass';
+const _passBrokerAction = 'ru.oxwald.pass.ACTION_SSO_AUTH';
+const _passBrokerRedirect = 'oxwald-sso://android';
+const _passBrokerCertificate =
+    '66a3c263bc295c3194204e1917f9c8c25b22580fa791e97932d190f248cee87e';
+
 class ReaderAccount extends ChangeNotifier {
   ReaderAccount({
     PassReaderAuth? auth,
@@ -23,13 +37,11 @@ class ReaderAccount extends ChangeNotifier {
     ReaderCredentials? credentials,
   }) : _storage = storage,
        _auth = auth ?? _defaultAuth(storage),
+       _brokerSupported = bridge != null || Platform.isAndroid,
        _broker = AndroidSsoCoordinator(
          bridge: bridge ?? const ReaderAndroidSso(),
-         packageName: 'ru.oxwald.pass',
-         trustedCertSha256: const String.fromEnvironment(
-           'OXWALD_PASS_ANDROID_CERT_SHA256',
-           defaultValue: '66A3C263BC295C3194204E1917F9C8C25B22580FA791E97932D190F248CEE87E',
-         ),
+         packageName: _passBrokerPackage,
+         trustedCertSha256: _passBrokerCertificate,
        ),
        _key = DeviceKeyManager(
          storage: storage,
@@ -42,6 +54,7 @@ class ReaderAccount extends ChangeNotifier {
   final SecureStorage _storage;
   final PassReaderAuth _auth;
   final AndroidSsoCoordinator _broker;
+  final bool _brokerSupported;
   final DeviceKeyManager _key;
   late final ReaderCredentials _credentials;
   AuthPrincipal? _principal;
@@ -60,6 +73,7 @@ class ReaderAccount extends ChangeNotifier {
   bool _automaticCredentialTried = false;
   bool _suppressAutomaticCredential = false;
   bool _credentialPrompt = false;
+  ReaderPasskeyStage? _passkeyStage;
   bool _foreground = false;
   bool _disposed = false;
   int _operation = 0;
@@ -74,13 +88,13 @@ class ReaderAccount extends ChangeNotifier {
   bool get busy => _busy;
   bool get needsTotp => _needsTotp;
   bool get passkeySupported => _credentials.supported;
+  ReaderPasskeyStage? get passkeyStage => _passkeyStage;
   bool get canOfferSavedCredential =>
       !_restoring &&
       !_busy &&
       !_disposed &&
       !isAuthenticated &&
-      passkeySupported &&
-      !_nativeAuthUnavailable &&
+      (_brokerSupported || (passkeySupported && !_nativeAuthUnavailable)) &&
       !_automaticCredentialTried &&
       !_suppressAutomaticCredential;
   String? get error => _error;
@@ -91,6 +105,9 @@ class ReaderAccount extends ChangeNotifier {
   String get _signedOutKey => '$_sessionKey.explicit_sign_out';
 
   static const _reconnectInterval = Duration(seconds: 30);
+  // Pass uses a 16-byte account UUID as the WebAuthn user handle.
+  static final _deviceUserHandle = RegExp(r'^[A-Za-z0-9_-]{22}(?:==)?$');
+  static final _base64UrlCredential = RegExp(r'^[A-Za-z0-9_-]+={0,2}$');
 
   static PassReaderAuth _defaultAuth(SecureStorage storage) {
     final issuer = Uri.parse(
@@ -184,31 +201,8 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> signIn({bool qrOnly = false}) => _runSignIn((operation) async {
     _needsTotp = false;
     _passwordGrant = null;
-    if (!qrOnly && Platform.isAndroid) {
-      final pkce = await PkceChallenge.generate();
-      final result = await _broker.tryAuthorize(
-        AndroidSsoRequest(
-          clientId: readerAppId,
-          codeChallenge: pkce.codeChallenge,
-          scopes: readerScopes,
-          state: PkceChallenge.generateState(),
-          packageName: 'ru.oxwald.pass',
-          action: 'ru.oxwald.pass.ACTION_SSO_AUTH',
-        ),
-      );
-      if (result != null) {
-        if (result.redirectUri != 'oxwald-sso://android') {
-          throw const PassAuthFailure('invalid_redirect');
-        }
-        final response = await _auth.exchange(
-          result.authorizationCode,
-          pkce.codeVerifier,
-          result.redirectUri,
-        );
-        await _accept(response, operation);
-        return;
-      }
-    }
+    if (!qrOnly && await _tryBroker(operation)) return;
+    if (!_current(operation)) return;
     final grant = await _auth.authorizeDevice();
     if (!_current(operation)) return;
     _grant = grant;
@@ -219,7 +213,45 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> tryAvailableCredential() async {
     if (!canOfferSavedCredential) return;
     _automaticCredentialTried = true;
-    await signInWithPasskey(immediatelyAvailable: true);
+    if (_brokerSupported) {
+      var attempted = false;
+      await _runSignIn((operation) async {
+        attempted = await _tryBroker(operation);
+      });
+      if (attempted || _error != null || _disposed || isAuthenticated) return;
+    }
+    if (passkeySupported && !_nativeAuthUnavailable) {
+      await signInWithPasskey(immediatelyAvailable: true);
+    }
+  }
+
+  Future<bool> _tryBroker(int operation) async {
+    if (!_brokerSupported) return false;
+    final trusted = await _broker.isTrustedSsoAvailable();
+    if (!_current(operation)) return true;
+    if (!trusted) return false;
+
+    final pkce = await PkceChallenge.generate();
+    if (!_current(operation)) return true;
+    final result = await _broker.tryAuthorize(AndroidSsoRequest(
+      clientId: readerAppId,
+      codeChallenge: pkce.codeChallenge,
+      scopes: readerScopes,
+      state: PkceChallenge.generateState(),
+      packageName: _passBrokerPackage,
+      action: _passBrokerAction,
+    ));
+    if (!_current(operation) || result == null) return true;
+    if (result.redirectUri != _passBrokerRedirect) {
+      throw const PassAuthFailure('invalid_redirect');
+    }
+    final response = await _auth.exchange(
+      result.authorizationCode,
+      pkce.codeVerifier,
+      result.redirectUri,
+    );
+    if (_current(operation)) await _accept(response, operation);
+    return true;
   }
 
   Future<void> signInWithPasskey({
@@ -234,10 +266,12 @@ class ReaderAccount extends ChangeNotifier {
     final login = identifier?.trim();
     if (login != null && login.length > 320)
       throw const PassAuthFailure('invalid_credentials');
+    _showPasskeyStage(ReaderPasskeyStage.requesting);
     final grant = await _auth.authorizeDevice();
     if (!_current(operation)) return;
     final challenge = await _auth.beginDevicePasskey(grant, identifier: login);
     if (!_current(operation)) return;
+    _showPasskeyStage(ReaderPasskeyStage.choosing);
     _credentialPrompt = true;
     late final Map<String, dynamic> assertion;
     try {
@@ -249,10 +283,57 @@ class ReaderAccount extends ChangeNotifier {
       if (_current(operation)) _credentialPrompt = false;
     }
     if (!_current(operation)) return;
+    final offered = challenge.publicKey['allowCredentials'];
+    final namedCredentials =
+        login?.isNotEmpty == true && offered is List && offered.isNotEmpty
+        ? offered
+        : null;
+    if (namedCredentials != null) {
+      final selected = _canonicalCredentialId(assertion['rawId']);
+      if (selected == null ||
+          !namedCredentials.any(
+            (option) =>
+                option is Map &&
+                option['type'] == 'public-key' &&
+                _canonicalCredentialId(option['id']) == selected,
+          )) {
+        throw const ReaderCredentialException(
+          ReaderCredentialIssue.credentialMismatch,
+        );
+      }
+    }
+    final response = assertion['response'];
+    if (response is! Map) {
+      throw const ReaderCredentialException(ReaderCredentialIssue.emptyAssertion);
+    }
+    final userHandle = response['userHandle'];
+    final handleMissing = userHandle == null || userHandle == '';
+    if ((handleMissing && namedCredentials == null) ||
+        (!handleMissing &&
+            (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle)))) {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.invalidUserHandle,
+      );
+    }
+    _showPasskeyStage(ReaderPasskeyStage.confirming);
     await _auth.approveDeviceWithPasskey(grant, challenge, assertion);
     if (!_current(operation)) return;
+    _showPasskeyStage(ReaderPasskeyStage.waitingForToken);
     await _waitForApproval(grant, operation);
   }, quietlyIfNoCredential: immediatelyAvailable);
+
+  static String? _canonicalCredentialId(Object? value) {
+    if (value is! String ||
+        value.length > 4096 ||
+        !_base64UrlCredential.hasMatch(value)) {
+      return null;
+    }
+    try {
+      return base64UrlEncode(base64Url.decode(base64Url.normalize(value)));
+    } on FormatException {
+      return null;
+    }
+  }
 
   Future<void> signInWithPassword(
     String identifier,
@@ -313,6 +394,9 @@ class ReaderAccount extends ChangeNotifier {
             'Для входа в приложении нужно обновление сервера OxwaldPass',
           PassAuthFailure(code: 'totp_required') =>
             'Введите код двухфакторной защиты',
+          PassAuthFailure(code: 'invalid_credentials')
+              when _passkeyStage != null =>
+            'OxwaldPass не принял ключ. Проверьте логин или выберите другой ключ',
           PassAuthFailure(code: 'invalid_credentials' || 'invalid_totp') =>
             'Проверьте логин, пароль и код двухфакторной защиты',
           PassAuthFailure(code: 'rate_limited') =>
@@ -320,8 +404,11 @@ class ReaderAccount extends ChangeNotifier {
           PassAuthFailure(code: 'access_denied') => 'Вход отклонён',
           PassAuthFailure(code: 'expired_token') =>
             'Код истёк. Запросите новый',
-          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
+          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled)
+              when quietlyIfNoCredential =>
             null,
+          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
+            'Выбор ключа отменён. Попробуйте ещё раз',
           ReaderCredentialException(issue: ReaderCredentialIssue.unavailable)
               when quietlyIfNoCredential =>
             null,
@@ -330,18 +417,66 @@ class ReaderAccount extends ChangeNotifier {
           ReaderCredentialException(
             issue: ReaderCredentialIssue.notConfigured,
           ) =>
-            'OxwaldPass ещё не разрешил этому приложению использовать сохранённые ключи',
-          _ => 'Не удалось войти в OxwaldPass',
+            'Android не подтвердил связь приложения с OxwaldPass. Войдите с паролем или через OxwaldPass',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.emptyAssertion,
+          ) =>
+            'Android не вернул полный ответ ключа. Попробуйте выбрать ключ ещё раз',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.invalidUserHandle,
+          ) =>
+            'Ключ не вернул идентификатор аккаунта OxwaldPass. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.credentialMismatch) =>
+            'Выбранный ключ не подходит для указанного аккаунта. Проверьте логин или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.notAuthenticated,
+          ) =>
+            'Android не завершил проверку для выбранного ключа. Подтвердите её на устройстве или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.timedOut) =>
+            'Время подтверждения ключа в Android истекло. Попробуйте снова или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.syncUnavailable,
+          ) =>
+            'Менеджеру ключей Android не удалось открыть сохранённый ключ. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.domData) =>
+            'Android вернул ошибку данных ключа. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.domNotAllowed) =>
+            'Android не разрешил подтвердить выбранный ключ. Проверьте блокировку устройства или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.domInvalidState) =>
+            'Выбранный ключ недоступен в текущем состоянии Android. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.providerFailure || ReaderCredentialIssue.domUnknown,
+          ) =>
+            'Менеджер ключей Android не смог использовать выбранный ключ. Выберите другой ключ или войдите с паролем',
+          _ => _passkeyStageError(),
         };
       }
     } finally {
       if (_current(operation)) {
         _grant = null;
+        _passkeyStage = null;
         _busy = false;
         _changed();
       }
     }
   }
+
+  void _showPasskeyStage(ReaderPasskeyStage stage) {
+    _passkeyStage = stage;
+    _changed();
+  }
+
+  String _passkeyStageError() => switch (_passkeyStage) {
+    ReaderPasskeyStage.requesting =>
+      'Не удалось начать проверку ключа в OxwaldPass',
+    ReaderPasskeyStage.choosing => 'Android не подтвердил выбранный ключ',
+    ReaderPasskeyStage.confirming => 'Не удалось подтвердить ключ в OxwaldPass',
+    ReaderPasskeyStage.waitingForToken =>
+      'OxwaldPass не завершил выдачу сеанса',
+    ReaderPasskeyStage.openingSession =>
+      'Не удалось открыть сеанс после подтверждения ключа',
+    null => 'Не удалось войти в OxwaldPass',
+  };
 
   Future<void> _waitForApproval(ReaderDeviceGrant grant, int operation) async {
     var interval = grant.interval;
@@ -350,6 +485,10 @@ class ReaderAccount extends ChangeNotifier {
       if (!_current(operation)) return;
       try {
         final response = await _auth.poll(grant.code);
+        if (!_current(operation)) return;
+        if (_passkeyStage != null) {
+          _showPasskeyStage(ReaderPasskeyStage.openingSession);
+        }
         await _accept(response, operation);
         return;
       } on PassAuthFailure catch (error) {
@@ -363,6 +502,7 @@ class ReaderAccount extends ChangeNotifier {
 
   void cancelSignIn() {
     _operation++;
+    _passkeyStage = null;
     _grant = null;
     _passwordGrant = null;
     _needsTotp = false;
@@ -682,14 +822,19 @@ class ReaderAndroidSso implements AndroidSsoBridge {
 
   @override
   Future<bool> isPackageInstalled(String packageName) async =>
-      await _channel.invokeMethod<bool>('hasBroker') ?? false;
+      packageName == _passBrokerPackage &&
+      (await _channel.invokeMethod<bool>('hasBroker') ?? false);
 
   @override
   Future<String?> getPackageSigningCertSha256(String packageName) =>
-      _channel.invokeMethod<String>('brokerCertificate');
+      packageName == _passBrokerPackage
+          ? _channel.invokeMethod<String>('brokerCertificate')
+          : Future.value();
 
   @override
   Future<AndroidSsoResult?> launchSsoIntent(AndroidSsoRequest request) async {
+    if (request.packageName != _passBrokerPackage ||
+        request.action != _passBrokerAction) return null;
     final result = await _channel.invokeMapMethod<String, String>('authorize', {
       'client_id': request.clientId,
       'code_challenge': request.codeChallenge,

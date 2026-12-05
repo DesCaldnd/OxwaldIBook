@@ -24,7 +24,7 @@ ResumeBook? parseReaderResumeLink(Uri link) {
   final bookId = link.pathSegments.last;
   final revision = link.queryParametersAll['revision'];
   final run = link.queryParametersAll['run'];
-  final identifier = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,191}$');
+  final identifier = RegExp(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}$');
   if (!identifier.hasMatch(bookId) ||
       revision?.length != 1 ||
       run?.length != 1 ||
@@ -62,6 +62,15 @@ ActivityCard readingActivityCard(
   );
 }
 
+bool matchesHiddenReadingBook(
+  ActivityCard card,
+  Set<(String, String)> hiddenBooks,
+) {
+  final uri = Uri.tryParse(card.deepLink);
+  final book = uri == null ? null : parseReaderResumeLink(uri);
+  return book != null && hiddenBooks.contains((book.bookId, book.revision));
+}
+
 final class ReaderActivity {
   ReaderActivity(ClientChannel channel, this._authenticatedOptions)
     : _service = ActivityServiceClient(channel);
@@ -77,5 +86,30 @@ final class ReaderActivity {
       options: await _authenticatedOptions(),
     );
     _sent = card;
+  }
+
+  Future<void> clearHidden(
+    String deviceId,
+    Set<(String, String)> hiddenBooks,
+  ) async {
+    final options = await _authenticatedOptions();
+    final active = await _service.listActiveCards(
+      ListActiveCardsRequest(appId: readerAppId),
+      options: options,
+    );
+    if (active.cards.any(
+      (card) =>
+          card.appId == readerAppId &&
+          card.deviceId == deviceId &&
+          matchesHiddenReadingBook(card, hiddenBooks),
+    )) {
+      await _service.clearActivityCard(
+        ClearActivityCardRequest(appId: readerAppId, cardId: deviceId),
+        options: await _authenticatedOptions(),
+      );
+    }
+    final sent = _sent;
+    if (sent != null && matchesHiddenReadingBook(sent, hiddenBooks))
+      _sent = null;
   }
 }

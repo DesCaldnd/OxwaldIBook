@@ -7,31 +7,56 @@ extension _Pages on _ShellState {
     _Page.journal => _journalPage(),
     _Page.map => const SizedBox.shrink(),
     _Page.saves => _savesPage(),
-    _Page.settings => _stack([
-      SettingsView(
-        settings: _settings,
-        change: _changeSettings,
-        back: _back,
-        openCheats: _cheats,
-      ),
-      if (widget.account case final account?)
-        OutlinedButton(
-          onPressed: () async {
-            if (await _confirm(
-                  'Выйти из OxwaldPass?',
-                  'Для доступа к сохранениям потребуется снова войти в этот аккаунт.',
-                  'Выйти',
-                ) &&
-                mounted) {
-              await account.signOut();
-            }
-          },
-          child: const Text('Выйти из OxwaldPass'),
-        ),
-    ]),
+    _Page.account => _accountPage(),
+    _Page.settings => SettingsView(
+      settings: _settings,
+      change: _changeSettings,
+      back: _back,
+      openCheats: _cheats,
+    ),
     _Page.cheat => _CheatView(run: _run, apply: _edit, back: _back),
     _Page.reader => const SizedBox.shrink(),
   };
+
+  Widget _accountPage() {
+    final account = widget.account;
+    final userId = account?.userId;
+    if (account == null || userId == null) return const SizedBox.shrink();
+    return ReaderAccountPage(
+      userId: userId,
+      email: account.email,
+      online: account.isOnline,
+      loadTotals: () => ReaderPulseHistory(account.channel, () async {
+        if (!mounted || account.userId != userId) {
+          throw StateError('Account changed');
+        }
+        final options = await account.authenticatedOptions();
+        if (!mounted || account.userId != userId) {
+          throw StateError('Account changed');
+        }
+        return options;
+      }).totals(),
+      signOut: () async {
+        final confirmed = await _confirm(
+          'Выйти из OxwaldPass?',
+          'Сохранения останутся на этом устройстве. Чтобы открыть их, снова войдите в этот аккаунт.',
+          'Выйти',
+        );
+        if (!confirmed || !mounted || account.userId != userId) return;
+        if (_debounce?.isActive == true || _writing) {
+          _debounce?.cancel();
+          final commit = _readerCommit ??= Completer<void>();
+          _persist();
+          try {
+            await commit.future;
+          } catch (_) {
+            // A storage failure must still allow explicit sign-out.
+          }
+        }
+        if (mounted && account.userId == userId) await account.signOut();
+      },
+    );
+  }
 
   Widget _stack(List<Widget> children) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -124,43 +149,82 @@ extension _Pages on _ShellState {
   List<ReadingRun> _bookRuns(Book book) =>
       _runs.where((run) => bookKey(run.book) == bookKey(book)).toList();
 
-  Widget _libraryPage() => _stack([
-    const PageHeading('Библиотека'),
-    if (_ecosystem case final tasks?) _updateBanner(tasks),
-    _hero(_run.book),
-    _section('Моя полка'),
-    for (final book in _books)
-      Tile(
-        book.title,
-        '${book.id == _books.first.id ? 'Демокнига' : book.author} · редакция ${book.revision} · '
-        '${_bookRuns(book).where((run) => !run.isBookmark).length} прохожд.',
-        icon: Icons.auto_stories_outlined,
-        onTap: () {
-          _book = book;
-          _go(_Page.book);
-        },
+  bool _isOnShelf(Book book) => !_hiddenBooks.contains(bookKey(book));
+
+  Book? get _shelfFeatured => _isOnShelf(_run.book)
+      ? _run.book
+      : _runs.reversed
+                .where((run) => !run.isBookmark && _isOnShelf(run.book))
+                .firstOrNull
+                ?.book ??
+            _books.where(_isOnShelf).firstOrNull;
+
+  void _readShelfBook(Book book) {
+    final run = _preferredRun(book);
+    if (run == null) {
+      _addRun(ReadingRun.start(book, 'Первое прохождение'));
+    } else {
+      _selectRun(run);
+    }
+  }
+
+  Future<void> _hideFromShelf(Book book) async {
+    if (_busy || !_isOnShelf(book)) return;
+    final confirmed = await _confirm(
+      'Убрать с полки?',
+      '«${book.title}» исчезнет с полки. Прохождения и файлы сохранятся. '
+          'Чтобы вернуть книгу на полку, импортируйте эту редакцию снова.',
+      'Убрать с полки',
+    );
+    if (!confirmed || !mounted || _busy) return;
+    _refresh(() => _hiddenBooks.add(bookKey(book)));
+    if (_page == _Page.book) _go(_Page.library);
+    _persist();
+  }
+
+  Widget _libraryPage() {
+    final shelf = _books.where(_isOnShelf).toList();
+    final featured = _shelfFeatured;
+    return _stack([
+      const PageHeading('Библиотека'),
+      if (_ecosystem case final tasks?) _updateBanner(tasks),
+      if (featured != null) _hero(featured),
+      _section('Моя полка'),
+      if (shelf.isEmpty) const Text('На полке пока нет книг.'),
+      for (final book in shelf)
+        Tile(
+          book.title,
+          '${book.id == _books.first.id ? 'Демокнига' : book.author} · редакция ${book.revision} · '
+          '${_bookRuns(book).where((run) => !run.isBookmark).length} прохожд.',
+          icon: Icons.auto_stories_outlined,
+          onLongPress: () => _hideFromShelf(book),
+          onTap: () {
+            _book = book;
+            _go(_Page.book);
+          },
+        ),
+      const SizedBox(height: 12),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _pickImport,
+              icon: const Icon(Icons.add),
+              label: const Text('Добавить в библиотеку'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _saveAuthorSkill,
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Скачать навык автора'),
+            ),
+          ],
+        ),
       ),
-    const SizedBox(height: 12),
-    Align(
-      alignment: Alignment.centerLeft,
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 8,
-        children: [
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pickImport,
-            icon: const Icon(Icons.add),
-            label: const Text('Добавить в библиотеку'),
-          ),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _saveAuthorSkill,
-            icon: const Icon(Icons.download_outlined),
-            label: const Text('Скачать навык автора'),
-          ),
-        ],
-      ),
-    ),
-  ]);
+    ]);
+  }
 
   Widget _bookPage() => _stack([
     TextButton.icon(
@@ -210,6 +274,11 @@ extension _Pages on _ShellState {
                   },
             child: const Text('Экспорт .oxibook'),
           ),
+          if (_isOnShelf(_book))
+            OutlinedButton(
+              onPressed: _busy ? null : () => _hideFromShelf(_book),
+              child: const Text('Убрать с полки'),
+            ),
         ],
       ),
     ),

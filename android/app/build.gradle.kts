@@ -49,6 +49,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
 }
 
 flutter {

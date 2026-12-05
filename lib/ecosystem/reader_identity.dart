@@ -1,4 +1,5 @@
 const readerAppId = 'oxwald.ibook';
+const readerAndroidPackage = 'ru.oxwald.oxwaldibook';
 const readerUriScheme = 'oxwald-ibook';
 const readerApkName = 'OxwaldIBook-android.apk';
 const _releaseVersion = r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)';

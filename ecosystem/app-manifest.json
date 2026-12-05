@@ -26,7 +26,7 @@
       "actionId": "ibook.import_book",
       "title": "Открыть книгу",
       "description": "Импортирует поддерживаемую книгу из Android content URI с разрешением на чтение.",
-      "payloadSchemaJson": "{\"type\":\"object\",\"required\":[\"uri\"],\"properties\":{\"uri\":{\"type\":\"string\",\"pattern\":\"^content://\"}}}"
+      "payloadSchemaJson": "{\"type\":\"object\",\"required\":[\"uri\"],\"properties\":{\"uri\":{\"type\":\"string\",\"maxLength\":2048,\"pattern\":\"^content://[^/?#]+\"}}}"
     }
   ],
   "pulseViewSpec": {

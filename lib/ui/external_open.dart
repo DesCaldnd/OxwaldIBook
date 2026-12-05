@@ -107,6 +107,10 @@ extension _ExternalOpen on _ShellState {
       _message('Этой версии книги пока нет на устройстве');
       return;
     }
+    if (!_isOnShelf(book)) {
+      _message('Эта книга убрана с полки на этом устройстве');
+      return;
+    }
     final exact = _runs
         .where(
           (run) => run.id == target.runId && bookKey(run.book) == bookKey(book),
@@ -158,6 +162,7 @@ extension _ExternalOpen on _ShellState {
         _rememberExternalImport(id);
         final imported = book ?? preview.book;
         if (book == null) _books.add(imported);
+        _hiddenBooks.remove(bookKey(imported));
         final previous = _preferredRun(imported);
         if (previous != null) {
           _selectRun(previous);
@@ -184,6 +189,7 @@ extension _ExternalOpen on _ShellState {
       _rememberExternalImport(id);
       _refresh(() {
         if (book == null) _books.add(bound.book);
+        _hiddenBooks.remove(bookKey(bound.book));
         _runs.addAll(runs);
         _book = book ?? bound.book;
       });

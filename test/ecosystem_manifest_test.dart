@@ -10,6 +10,37 @@ import 'package:oxwaldibook/ecosystem/reader_pulse.dart';
 import 'package:xml/xml.dart';
 
 void main() {
+  test('Android credentials are associated with the canonical Pass site', () {
+    const ns = 'http://schemas.android.com/apk/res/android';
+    final manifest = XmlDocument.parse(
+      File('android/app/src/main/AndroidManifest.xml').readAsStringSync(),
+    );
+    final metadata = manifest.rootElement
+        .getElement('application')!
+        .findElements('meta-data')
+        .singleWhere(
+          (node) =>
+              node.getAttribute('name', namespace: ns) == 'asset_statements',
+        );
+    expect(
+      metadata.getAttribute('resource', namespace: ns),
+      '@string/asset_statements',
+    );
+
+    final statement = XmlDocument.parse(
+      File('android/app/src/main/res/values/asset_statements.xml')
+          .readAsStringSync(),
+    ).rootElement.findElements('string').single;
+    expect(statement.getAttribute('name'), 'asset_statements');
+    expect(statement.getAttribute('translatable'), 'false');
+    expect(jsonDecode(statement.innerText.replaceAll(r'\"', '"')), [
+      {
+        'relation': ['delegate_permission/common.get_login_creds'],
+        'target': {'namespace': 'web', 'site': 'https://oxwald.ru'},
+      },
+    ]);
+  });
+
   test(
     'Pass catalog manifest, Android filters, SDK action and Pulse keys agree',
     () {
@@ -43,6 +74,7 @@ void main() {
       };
       final supported = catalog.fileHandlers.single;
       expect(mime, containsAll(supported.mimeTypes));
+      expect(supported.extensions, ['.oxibook', '.epub', '.fb2']);
       const matcher = FileHandlerMatcher();
       for (final extension in ['.oxibook', '.epub', '.fb2']) {
         final result = matcher.matchManifest(
@@ -61,6 +93,9 @@ void main() {
       );
       const uri = 'content://reader.test/books/test';
       expect(pattern.hasMatch(uri), isTrue);
+      expect(pattern.hasMatch('content:///books/test'), isFalse);
+      expect(pattern.hasMatch('https://reader.test/books/test'), isFalse);
+      expect((schema['properties'] as Map)['uri']['maxLength'], 2048);
       final link = Uri(
         scheme: catalog.uriScheme,
         host: 'action',
@@ -78,6 +113,18 @@ void main() {
                   data.getAttribute('scheme', namespace: ns) == link.scheme &&
                   data.getAttribute('host', namespace: ns) == link.host &&
                   data.getAttribute('path', namespace: ns) == link.path,
+            ),
+        isTrue,
+      );
+      expect(
+        view
+            .expand((filter) => filter.findElements('data'))
+            .any(
+              (data) =>
+                  data.getAttribute('scheme', namespace: ns) ==
+                      catalog.uriScheme &&
+                  data.getAttribute('host', namespace: ns) == 'open' &&
+                  data.getAttribute('pathPrefix', namespace: ns) == '/book/',
             ),
         isTrue,
       );

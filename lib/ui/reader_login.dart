@@ -90,6 +90,14 @@ class _ReaderLoginState extends State<ReaderLogin> {
     );
   }
 
+  Future<void> _submitBroker({bool qrOnly = false}) async {
+    final account = widget.account;
+    if (account.busy) return;
+    _clearValidation('');
+    FocusScope.of(context).unfocus();
+    await account.signIn(qrOnly: qrOnly);
+  }
+
   Widget _passwordForm(ReaderAccount account) {
     final needsTotp = account.needsTotp;
     return Column(
@@ -130,27 +138,27 @@ class _ReaderLoginState extends State<ReaderLogin> {
           ),
         ],
         const SizedBox(height: 12),
-        FilledButton(
-          onPressed: account.busy ? null : _submitPassword,
-          child: Text(needsTotp ? 'Подтвердить' : 'Войти'),
-        ),
-        if (needsTotp || account.busy)
-          TextButton(onPressed: _cancel, child: const Text('Отмена'))
+        if (needsTotp)
+          FilledButton(
+            onPressed: account.busy ? null : _submitPassword,
+            child: const Text('Подтвердить'),
+          )
         else ...[
-          OutlinedButton.icon(
-            onPressed: _submitPasskey,
-            icon: const Icon(Icons.key_rounded),
-            label: const Text('Войти с ключом доступа'),
+          OutlinedButton(
+            onPressed: account.busy ? null : _submitPassword,
+            child: const Text('Войти'),
           ),
           TextButton(
-            onPressed: account.signIn,
-            child: const Text('Войти через OxwaldPass'),
+            onPressed: account.busy ? null : _submitPasskey,
+            child: const Text('Войти с ключом доступа'),
           ),
           TextButton(
-            onPressed: () => account.signIn(qrOnly: true),
+            onPressed: account.busy ? null : () => _submitBroker(qrOnly: true),
             child: const Text('Войти по QR-коду с другого устройства'),
           ),
         ],
+        if (needsTotp || account.busy)
+          TextButton(onPressed: _cancel, child: const Text('Отмена')),
       ],
     );
   }
@@ -160,6 +168,14 @@ class _ReaderLoginState extends State<ReaderLogin> {
     final account = widget.account;
     final grant = account.grant;
     final error = _validationError ?? account.error;
+    final passkeyStatus = switch (account.passkeyStage) {
+      ReaderPasskeyStage.requesting => 'Запрашиваем проверку ключа',
+      ReaderPasskeyStage.choosing => 'Подтвердите выбор ключа в Android',
+      ReaderPasskeyStage.confirming => 'Проверяем ответ ключа в OxwaldPass',
+      ReaderPasskeyStage.waitingForToken => 'Ключ подтверждён. Получаем сеанс',
+      ReaderPasskeyStage.openingSession => 'Открываем сеанс OxwaldPass',
+      null => null,
+    };
     return ReaderScaffold(
       body: SafeArea(
         child: Center(
@@ -179,7 +195,23 @@ class _ReaderLoginState extends State<ReaderLogin> {
                   if (grant == null) ...[
                     if (account.busy) ...[
                       const LinearProgressIndicator(),
+                      if (passkeyStatus != null)
+                        Semantics(liveRegion: true, child: Text(passkeyStatus)),
                       const SizedBox(height: 12),
+                    ],
+                    if (!account.needsTotp) ...[
+                      FilledButton(
+                        onPressed: account.busy ? null : _submitBroker,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 56),
+                          textStyle: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: const Text('Войти через OxwaldPass'),
+                      ),
+                      const SizedBox(height: 20),
                     ],
                     _passwordForm(account),
                   ] else ...[
