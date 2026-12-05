@@ -17,6 +17,5 @@ It waits for the header icon to decode before each library capture. The
 candidate was then compared against those original screenshots at exact pixel
 equality. Only a deliberate change to the reader UI should update these images.
 
-The `linux-golden` tag runs the two widget tests. The GitHub required check
-temporarily keeps its existing display name while the workflow migrates to the
-repository's Linux runner.
+The `linux-golden` tag runs the two widget tests. The required GitHub check is
+named `Linux UI regression` and runs on the repository's Linux runner.

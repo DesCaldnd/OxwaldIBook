@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Publish the current stable version or verify workflow identity without publishing
+        description: Publish the stable version or verify OIDC and the original signer without publishing
         type: choice
         options: [release, probe]
         default: release
@@ -43,6 +43,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install verified GitHub CLI
+        if: inputs.operation != 'probe'
         run: bash .github/ci/setup-release-gh.sh
       - name: Decide whether to build or resume
         id: plan
@@ -99,22 +100,22 @@ jobs:
           mode=$(python -B -m tools.publish_automated_release plan)
           printf 'RELEASE_MODE=%s\n' "$mode" >> "$GITHUB_ENV"
       - name: Prepare Linux dependencies
-        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'existing'
+        if: env.RELEASE_MODE != 'skip'
         run: bash .github/ci/prepare-linux.sh flutter
       - uses: ./.github/actions/android-toolchain
-        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'existing'
+        if: env.RELEASE_MODE != 'skip'
         with:
           apk-verifier-only: ${{ env.RELEASE_MODE == 'existing' }}
           system-deps-preinstalled: 'true'
           flutter-cache: 'false'
       - name: Prepare the verified Gradle distribution and build universal APK
-        if: env.RELEASE_MODE == 'package'
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
         run: |
           export GRADLE_USER_HOME="$RUNNER_TEMP/ibook-gradle"
           bash tools/prepare_android_gradle.sh
           flutter build apk --release --no-pub
       - name: Sign APK and detached sidecar with the original certificate
-        if: env.RELEASE_MODE == 'package'
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
         env:
           IBOOK_KEYSTORE_BASE64: ${{ secrets.IBOOK_RELEASE_KEYSTORE_BASE64 }}
           IBOOK_STORE_PASSWORD: ${{ secrets.IBOOK_RELEASE_STORE_PASSWORD }}
@@ -137,7 +138,7 @@ jobs:
           (cd "$dist" && sha256sum "$filename" > SHA256SUMS)
           git rev-parse --verify HEAD > "$dist/SOURCE_COMMIT"
       - name: Verify the original-signed release bundle
-        if: env.RELEASE_MODE == 'package'
+        if: env.RELEASE_MODE == 'package' || env.RELEASE_MODE == 'probe'
         run: |
           dist="$RUNNER_TEMP/ibook-release"
           version_and_build=$(python -B tools/publish_github_release.py version)
@@ -159,3 +160,11 @@ jobs:
           operation=publish
           if [[ "$RELEASE_MODE" == existing ]]; then operation=existing; fi
           python -B -m tools.publish_automated_release "$operation" --dist "$RUNNER_TEMP/ibook-release"
+      - name: Remove unpublished signing probe output
+        if: always() && env.RELEASE_MODE == 'probe'
+        run: |
+          dist="$RUNNER_TEMP/ibook-release"
+          if [[ -d "$dist" ]]; then
+            rm -f -- "$dist"/{OxwaldIBook-android.apk,OxwaldIBook-android.apk.sig,SHA256SUMS,SOURCE_COMMIT}
+            rmdir -- "$dist"
+          fi
