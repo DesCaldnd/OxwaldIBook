@@ -10,6 +10,9 @@ inputs:
   system-deps-preinstalled:
     description: Skip Linux package installation when runtime libraries are already prepared.
     default: 'false'
+  flutter-cache:
+    description: Reuse the Flutter SDK from a repository Actions cache.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -36,7 +39,7 @@ runs:
       with:
         flutter-version: '3.47.9'
         channel: stable
-        cache: true
+        cache: ${{ inputs.flutter-cache }}
     - name: Prepare bundled assets and locked dependencies
       shell: bash
       run: |
