@@ -598,6 +598,202 @@ void main() {
       await signIn;
     },
   );
+
+  test(
+    'trusted Pass broker uses one automatic consent and a scoped PKCE exchange',
+    () async {
+      final bridge = _BrokerBridgeFixture()..code = 'one-time-code';
+      final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+      final transport = _BrokerAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+      await account.tryAvailableCredential();
+      await account.tryAvailableCredential();
+
+      final request = bridge.requests.single;
+      expect(request.packageName, 'ru.oxwald.pass');
+      expect(request.action, 'ru.oxwald.pass.ACTION_SSO_AUTH');
+      expect(request.clientId, 'oxwald.ibook');
+      expect(request.scopes, ['openid', 'profile', 'email']);
+      expect(request.state, matches(r'^[A-Za-z0-9_-]{32}$'));
+      expect(request.codeChallengeMethod, 'S256');
+      final (code, verifier, redirect) = transport.exchanges.single;
+      expect(code, 'one-time-code');
+      expect(redirect, 'oxwald-sso://android');
+      expect(
+        (await PkceChallenge.fromVerifier(verifier)).codeChallenge,
+        request.codeChallenge,
+      );
+      expect(account.userId, 'test-user');
+      expect(transport.grantCount, 0);
+      expect(credentials.immediateAttempts, isEmpty);
+
+      await account.signOut();
+      final restored = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(restored.dispose);
+      await restored.restore();
+      await restored.tryAvailableCredential();
+      expect(restored.isAuthenticated, isFalse);
+      expect(bridge.requests, hasLength(1));
+      await restored.signIn();
+      expect(bridge.requests, hasLength(2));
+      expect(restored.userId, 'test-user');
+    },
+  );
+
+  test('broker cancellation and invalid state never exchange a code or start another chooser', () async {
+    final bridge = _BrokerBridgeFixture();
+    final transport = _BrokerAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: credentials,
+      bridge: bridge,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    await account.tryAvailableCredential();
+    expect(bridge.requests, hasLength(1));
+    expect(transport.exchanges, isEmpty);
+    expect(credentials.immediateAttempts, isEmpty);
+
+    bridge.code = 'one-time-code';
+    bridge.invalidState = true;
+    await account.signIn();
+    expect(transport.exchanges, isEmpty);
+    bridge.invalidState = false;
+    bridge.redirect = 'https://other.invalid';
+    await account.signIn();
+    expect(transport.exchanges, isEmpty);
+    expect(transport.grantCount, 0);
+  });
+
+  test(
+    'an untrusted Pass package never gets an IBook authorization request',
+    () async {
+      final bridge = _BrokerBridgeFixture()..certificate = 'different';
+      final transport = _BrokerAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+        bridge: bridge,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+      await account.tryAvailableCredential();
+      expect(bridge.requests, isEmpty);
+      expect(transport.exchanges, isEmpty);
+      expect(credentials.immediateAttempts, [true]);
+    },
+  );
+}
+
+final class _BrokerBridgeFixture implements AndroidSsoBridge {
+  String? certificate =
+      '66a3c263bc295c3194204e1917f9c8c25b22580fa791e97932d190f248cee87e';
+  String? code;
+  bool invalidState = false;
+  String redirect = 'oxwald-sso://android';
+  final requests = <AndroidSsoRequest>[];
+
+  @override
+  Future<bool> isPackageInstalled(String packageName) async =>
+      packageName == 'ru.oxwald.pass';
+
+  @override
+  Future<String?> getPackageSigningCertSha256(String packageName) async =>
+      certificate;
+
+  @override
+  Future<AndroidSsoResult?> launchSsoIntent(AndroidSsoRequest request) async {
+    requests.add(request);
+    final accepted = code;
+    if (accepted == null) return null;
+    return AndroidSsoResult(
+      authorizationCode: accepted,
+      state: invalidState ? 'other-state' : request.state,
+      redirectUri: redirect,
+    );
+  }
+}
+
+final class _BrokerAuth extends _SavedPasskeyAuth {
+  _BrokerAuth({
+    required super.issuer,
+    required super.channel,
+    required super.storage,
+  });
+
+  final exchanges = <(String, String, String)>[];
+
+  @override
+  Future<Map<String, dynamic>> exchange(
+    String code,
+    String verifier,
+    String redirectUri,
+  ) async {
+    exchanges.add((code, verifier, redirectUri));
+    return {
+      'access_token': 'test-access',
+      'refresh_token': 'test-refresh',
+      'expires_in': 300,
+    };
+  }
+
+  @override
+  Future<AuthPrincipal> principal(
+    String jwt,
+    String deviceId, {
+    required bool online,
+  }) async => AuthPrincipal.fromJson({
+    'user_id': 'test-user',
+    'device_id': deviceId,
+    'app_id': 'oxwald.ibook',
+    'app_tier': 'ECOSYSTEM',
+    'email': 'reader@example.test',
+  });
+
+  @override
+  Future<String> getOrRegisterDevice(
+    String token,
+    String userId,
+    List<int> publicKey,
+  ) async => 'test-device';
+
+  @override
+  Future<proto.OfflinePassport> issuePassport(
+    String token,
+    String deviceId,
+  ) async => throw const PassAuthFailure('server_error');
+
+  @override
+  Future<void> revoke(String refreshToken) async {}
 }
 
 final class _ImmediateCredential extends ReaderCredentials {

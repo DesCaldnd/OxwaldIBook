@@ -27,14 +27,17 @@ void main() {
       '@string/asset_statements',
     );
 
-    final include = XmlDocument.parse(
+    final statement = XmlDocument.parse(
       File('android/app/src/main/res/values/asset_statements.xml')
           .readAsStringSync(),
     ).rootElement.findElements('string').single;
-    expect(include.getAttribute('name'), 'asset_statements');
-    expect(include.getAttribute('translatable'), 'false');
-    expect(jsonDecode(include.innerText.replaceAll(r'\"', '"')), [
-      {'include': 'https://oxwald.ru/.well-known/assetlinks.json'},
+    expect(statement.getAttribute('name'), 'asset_statements');
+    expect(statement.getAttribute('translatable'), 'false');
+    expect(jsonDecode(statement.innerText.replaceAll(r'\"', '"')), [
+      {
+        'relation': ['delegate_permission/common.get_login_creds'],
+        'target': {'namespace': 'web', 'site': 'https://oxwald.ru'},
+      },
     ]);
   });
 

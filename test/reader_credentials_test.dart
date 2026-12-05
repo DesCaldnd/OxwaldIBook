@@ -1,185 +1,180 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oxwaldibook/platform/reader_credentials.dart';
-import 'package:passkeys/types.dart';
 
-class _Authenticator implements PasskeyAuthenticatorInterface {
-  AuthenticateRequestType? lastRequest;
-  Exception? error;
-  String userHandle = 'dXNlcg';
-  String signature = 'c2ln';
+const _channel = MethodChannel('ibook-test/passkey');
+const _options = {
+  'rpId': 'oxwald.ru',
+  'challenge': 'dGVzdC1jaGFsbGVuZ2U',
+  'userVerification': 'required',
+};
 
-  @override
-  Future<AuthenticateResponseType> authenticate(
-    AuthenticateRequestType request,
-  ) async {
-    lastRequest = request;
-    if (error case final failure?) throw failure;
-    return AuthenticateResponseType(
-      id: 'aWQ',
-      rawId: 'aWQ',
-      clientDataJSON: 'Y2xpZW50',
-      authenticatorData: 'YXV0aA',
-      signature: signature,
-      userHandle: userHandle,
-    );
-  }
+const _signed = {
+  'clientDataJSON': 'Y2xpZW50',
+  'authenticatorData': 'YXV0aA',
+  'signature': 'c2ln',
+  'userHandle': 'dXNlcg',
+};
 
-  @override
-  Future<RegisterResponseType> register(RegisterRequestType request) =>
-      throw UnsupportedError('registration');
+Map<String, dynamic> _assertion(Map<String, Object?> response) => {
+  'id': 'aWQ',
+  'rawId': 'aWQ',
+  'type': 'public-key',
+  'response': response,
+};
 
-  @override
-  Future<void> signalUnknownCredential(
-    SignalUnknownCredentialRequestType request,
-  ) => throw UnsupportedError('signal');
-
-  @override
-  Future<void> signalAllAcceptedCredentials(
-    SignalAllAcceptedCredentialsRequestType request,
-  ) => throw UnsupportedError('signal');
-}
+Matcher _issue(ReaderCredentialIssue expected) => throwsA(
+  isA<ReaderCredentialException>()
+      .having((error) => error.issue, 'issue', expected)
+      .having(
+        (error) => error.toString(),
+        'message',
+        isNot(contains('private platform detail')),
+      ),
+);
 
 void main() {
-  const options = {
-    'rpId': 'oxwald.ru',
-    'challenge': 'dGVzdC1jaGFsbGVuZ2U',
-    'userVerification': 'required',
-  };
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final platform =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final credentials = ReaderCredentials(
+    relyingPartyId: 'oxwald.ru',
+    channel: _channel,
+  );
+  late List<MethodCall> calls;
+  late Object? nativeResponse;
+  late PlatformException? nativeError;
+
+  setUp(() {
+    calls = [];
+    nativeResponse = jsonEncode(_assertion(_signed));
+    nativeError = null;
+    platform.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call);
+      if (call.method == 'cancelPasskey') return null;
+      if (nativeError case final error?) throw error;
+      return nativeResponse;
+    });
+  });
+
+  tearDown(() => platform.setMockMethodCallHandler(_channel, null));
 
   test(
-    'requests the immediately available chooser and returns standard assertion',
+    'preserves discoverable omissions and the Android immediate preference',
     () async {
-      final authenticator = _Authenticator();
-      final credentials = ReaderCredentials(
-        relyingPartyId: 'oxwald.ru',
-        authenticator: authenticator,
-      );
-      final result = await credentials.assertion(
-        options,
+      final actual = await credentials.assertion(
+        _options,
         immediatelyAvailable: true,
       );
-      final request = authenticator.lastRequest!;
-      expect(request.preferImmediatelyAvailableCredentials, isTrue);
-      expect(request.relyingPartyId, 'oxwald.ru');
-      expect(request.allowCredentials, isNull);
-      expect(result['type'], 'public-key');
-      expect(result['response'], {
-        'clientDataJSON': 'Y2xpZW50',
-        'authenticatorData': 'YXV0aA',
-        'signature': 'c2ln',
-        'userHandle': 'dXNlcg',
+      expect(actual, _assertion(_signed));
+      final call = calls.single;
+      expect(call.method, 'authenticatePasskey');
+      expect(call.arguments, {
+        'options': jsonEncode(_options),
+        'immediate': true,
       });
+      expect(
+        jsonDecode(call.arguments['options'] as String),
+        isNot(contains('allowCredentials')),
+      );
     },
   );
 
-  test('omits Android null handles and rejects an empty assertion', () async {
-    final authenticator = _Authenticator()..userHandle = 'null';
-    final credentials = ReaderCredentials(
-      relyingPartyId: 'oxwald.ru',
-      authenticator: authenticator,
-    );
-    final assertion = await credentials.assertion(
-      options,
+  test('passes named issuer options without adding transports or stripping hints and extensions', () async {
+    final named = {
+      ..._options,
+      'allowCredentials': [
+        {'type': 'public-key', 'id': 'aWQ'},
+        {
+          'type': 'public-key',
+          'id': 'aWQy',
+          'transports': ['hybrid'],
+        },
+      ],
+      'timeout': 30000,
+      'hints': ['client-device'],
+      'extensions': {'appid': 'https://oxwald.ru'},
+    };
+    final response = {..._signed, 'userHandle': null};
+    nativeResponse = jsonEncode(_assertion(response));
+    final result = await credentials.assertion(
+      named,
       immediatelyAvailable: false,
     );
-    expect(assertion['response'], isNot(contains('userHandle')));
-    authenticator.signature = '';
-    await expectLater(
-      credentials.assertion(options, immediatelyAvailable: false),
-      throwsA(
-        isA<ReaderCredentialException>().having(
-          (error) => error.issue,
-          'issue',
-          ReaderCredentialIssue.emptyAssertion,
-        ),
-      ),
-    );
+    expect(result['response'], isNot(contains('userHandle')));
+    expect(calls.single.arguments, {
+      'options': jsonEncode(named),
+      'immediate': false,
+    });
   });
 
-  test('rejects a foreign relying party before invoking Android', () async {
-    final authenticator = _Authenticator();
-    final credentials = ReaderCredentials(
-      relyingPartyId: 'oxwald.ru',
-      authenticator: authenticator,
-    );
-    await expectLater(
-      credentials.assertion({
-        ...options,
-        'rpId': 'other.invalid',
-      }, immediatelyAvailable: false),
-      throwsA(
-        isA<ReaderCredentialException>().having(
-          (error) => error.issue,
-          'issue',
-          ReaderCredentialIssue.invalidRequest,
-        ),
-      ),
-    );
-    expect(authenticator.lastRequest, isNull);
+  test('rejects foreign relying party, missing verification and malformed challenge locally', () async {
+    for (final modification in [
+      {'rpId': 'other.invalid'},
+      {'userVerification': 'preferred'},
+      {'challenge': 'A'},
+    ]) {
+      await expectLater(
+        credentials.assertion({
+          ..._options,
+          ...modification,
+        }, immediatelyAvailable: false),
+        _issue(ReaderCredentialIssue.invalidRequest),
+      );
+    }
+    expect(calls, isEmpty);
   });
 
   test(
-    'reports cancellation and provider failures without raw platform errors',
+    'rejects missing or malformed assertion and preserves signed data fields',
     () async {
-      final authenticator = _Authenticator();
-      final credentials = ReaderCredentials(
-        relyingPartyId: 'oxwald.ru',
-        authenticator: authenticator,
-      );
-      for (final (error, issue) in [
-        (PasskeyAuthCancelledException(), ReaderCredentialIssue.cancelled),
-        (
-          CredentialNotAuthenticatedException('private platform detail'),
-          ReaderCredentialIssue.notAuthenticated,
-        ),
-        (NoCredentialsAvailableException(), ReaderCredentialIssue.unavailable),
-        (
-          DomainNotAssociatedException(null),
-          ReaderCredentialIssue.notConfigured,
-        ),
-        (
-          TimeoutException('private platform detail'),
-          ReaderCredentialIssue.timedOut,
-        ),
-        (
-          SyncAccountNotAvailableException(),
-          ReaderCredentialIssue.syncUnavailable,
-        ),
-        (
-          PlatformException(
-            code: 'android-sync-account-not-available',
-            message: 'private platform detail',
-          ),
-          ReaderCredentialIssue.syncUnavailable,
-        ),
-        (
-          UnhandledAuthenticatorException(
-            'android-unhandled: test',
-            'private platform detail',
-            null,
-          ),
-          ReaderCredentialIssue.providerFailure,
-        ),
+      for (final result in [
+        null,
+        '{}',
+        'invalid',
+        jsonEncode(_assertion({..._signed, 'signature': ''})),
       ]) {
-        authenticator.error = error;
+        nativeResponse = result;
         await expectLater(
-          credentials.assertion(options, immediatelyAvailable: false),
-          throwsA(
-            isA<ReaderCredentialException>()
-                .having((error) => error.issue, 'issue', issue)
-                .having(
-                  (error) => error.toString(),
-                  'message',
-                  isNot(contains('private platform detail')),
-                ),
-          ),
+          credentials.assertion(_options, immediatelyAvailable: false),
+          _issue(ReaderCredentialIssue.emptyAssertion),
         );
       }
-      expect(
-        authenticator.lastRequest?.preferImmediatelyAvailableCredentials,
-        isFalse,
-      );
     },
   );
+
+  test(
+    'maps native outcomes to fixed diagnostic categories without error details',
+    () async {
+      for (final (code, issue) in [
+        ('cancelled', ReaderCredentialIssue.cancelled),
+        ('unavailable', ReaderCredentialIssue.unavailable),
+        ('not_authenticated', ReaderCredentialIssue.notAuthenticated),
+        ('dom_timeout', ReaderCredentialIssue.timedOut),
+        ('dom_security', ReaderCredentialIssue.notConfigured),
+        ('dom_data', ReaderCredentialIssue.domData),
+        ('dom_not_allowed', ReaderCredentialIssue.domNotAllowed),
+        ('dom_invalid_state', ReaderCredentialIssue.domInvalidState),
+        ('dom_unknown', ReaderCredentialIssue.domUnknown),
+        ('sync_unavailable', ReaderCredentialIssue.syncUnavailable),
+        ('unknown_vendor', ReaderCredentialIssue.providerFailure),
+      ]) {
+        nativeError = PlatformException(
+          code: code,
+          message: 'private platform detail',
+        );
+        await expectLater(
+          credentials.assertion(_options, immediatelyAvailable: false),
+          _issue(issue),
+        );
+      }
+    },
+  );
+
+  test('cancels the active native request', () async {
+    await credentials.cancel();
+    expect(calls.single.method, 'cancelPasskey');
+  });
 }

@@ -67,6 +67,7 @@ public final class MainActivity extends FlutterActivity {
     private boolean immersive;
     private MethodChannel readerChannel;
     private ReaderSsoBridge readerSso;
+    private ReaderPasskeyBridge readerPasskeys;
     private final ArrayDeque<ExternalOpen> externalOpens = new ArrayDeque<>();
 
     private static final class ExternalOpen {
@@ -134,12 +135,15 @@ public final class MainActivity extends FlutterActivity {
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         readerChannel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), CHANNEL);
+        readerPasskeys = new ReaderPasskeyBridge(this);
         readerChannel.setMethodCallHandler(this::handleCall);
         readerSso = new ReaderSsoBridge(this, engine.getDartExecutor().getBinaryMessenger());
     }
 
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        readerPasskeys.cancel();
+        readerPasskeys = null;
         readerSso.close();
         readerSso = null;
         readerChannel.setMethodCallHandler(null);
@@ -222,6 +226,14 @@ public final class MainActivity extends FlutterActivity {
 
     private void handleCall(MethodCall call, MethodChannel.Result result) {
         switch (call.method) {
+            case "authenticatePasskey":
+                readerPasskeys.authenticate(call.argument("options"),
+                        Boolean.TRUE.equals(call.argument("immediate")), result);
+                return;
+            case "cancelPasskey":
+                readerPasskeys.cancel();
+                result.success(null);
+                return;
             case "readerBuildNumber":
                 try {
                     result.success(ReaderUpdateInstaller.installedVersion(this));

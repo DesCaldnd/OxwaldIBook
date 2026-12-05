@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="asset_statements" translatable="false">[{\"include\":\"https://oxwald.ru/.well-known/assetlinks.json\"}]</string>
+    <string name="asset_statements" translatable="false">[{\"relation\":[\"delegate_permission/common.get_login_creds\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://oxwald.ru\"}}]</string>
 </resources>
