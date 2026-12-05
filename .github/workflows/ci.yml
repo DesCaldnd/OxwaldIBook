@@ -13,7 +13,11 @@ concurrency:
 
 jobs:
   checks:
-    if: github.repository == 'DesCaldnd/OxwaldIBook'
+    if: >-
+      github.repository == 'DesCaldnd/OxwaldIBook' &&
+      github.repository_id == '1482495283' &&
+      github.actor == 'DesCaldnd' &&
+      github.triggering_actor == 'DesCaldnd'
     name: Android and format checks
     runs-on: oxwaldibook-public-k3s
     timeout-minutes: 45
@@ -38,7 +42,11 @@ jobs:
         run: flutter build apk --release --no-pub
 
   web:
-    if: github.repository == 'DesCaldnd/OxwaldIBook'
+    if: >-
+      github.repository == 'DesCaldnd/OxwaldIBook' &&
+      github.repository_id == '1482495283' &&
+      github.actor == 'DesCaldnd' &&
+      github.triggering_actor == 'DesCaldnd'
     name: Web reader checks
     runs-on: oxwaldibook-public-k3s
     timeout-minutes: 15
@@ -74,7 +82,11 @@ jobs:
           }
 
   linux-goldens:
-    if: github.repository == 'DesCaldnd/OxwaldIBook'
+    if: >-
+      github.repository == 'DesCaldnd/OxwaldIBook' &&
+      github.repository_id == '1482495283' &&
+      github.actor == 'DesCaldnd' &&
+      github.triggering_actor == 'DesCaldnd'
     name: Linux UI regression
     runs-on: oxwaldibook-public-k3s
     timeout-minutes: 30
