@@ -10,6 +10,7 @@ class _LoginAccount extends ReaderAccount {
   ReaderPasskeyStage? _stage;
   int automaticAttempts = 0;
   int cancellations = 0;
+  final brokerRequests = <bool>[];
   final manualPasskeys = <String?>[];
   final passwordRequests = <(String, String, String?)>[];
 
@@ -33,6 +34,11 @@ class _LoginAccount extends ReaderAccount {
     automaticAttempts++;
     offer = false;
     notifyListeners();
+  }
+
+  @override
+  Future<void> signIn({bool qrOnly = false}) async {
+    brokerRequests.add(qrOnly);
   }
 
   @override
@@ -89,6 +95,53 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'puts OxwaldPass first and keeps lower-emphasis fallback controls',
+    (tester) async {
+      final account = _LoginAccount()..offer = false;
+      addTearDown(account.dispose);
+      final semantics = tester.ensureSemantics();
+      await _launch(tester, account);
+
+      final primary = find.widgetWithText(
+        FilledButton,
+        'Войти через OxwaldPass',
+      );
+      final password = find.widgetWithText(OutlinedButton, 'Войти');
+      final passkey = find.widgetWithText(TextButton, 'Войти с ключом доступа');
+      final qr = find.widgetWithText(
+        TextButton,
+        'Войти по QR-коду с другого устройства',
+      );
+      try {
+        expect(find.bySemanticsLabel('Войти через OxwaldPass'), findsOneWidget);
+      } finally {
+        semantics.dispose();
+      }
+      expect(tester.getSize(primary).height, greaterThanOrEqualTo(56));
+      expect(
+        tester.getTopLeft(primary).dy,
+        lessThan(tester.getTopLeft(_field('identifier')).dy),
+      );
+      expect(
+        tester.getTopLeft(password).dy,
+        lessThan(tester.getTopLeft(passkey).dy),
+      );
+      expect(tester.getTopLeft(passkey).dy, lessThan(tester.getTopLeft(qr).dy));
+
+      await _press(tester, 'Войти через OxwaldPass');
+      await _press(tester, 'Войти по QR-коду с другого устройства');
+      expect(account.brokerRequests, [false, true]);
+
+      account.showStage(ReaderPasskeyStage.requesting);
+      await tester.pump();
+      for (final finder in [primary, password, passkey, qr]) {
+        expect(tester.widget<ButtonStyleButton>(finder).onPressed, isNull);
+      }
+      expect(find.text('Отмена'), findsOneWidget);
+    },
+  );
+
   testWidgets('distinguishes Android selection from approved session waiting', (
     tester,
   ) async {
