@@ -11,7 +11,7 @@ class _LoginAccount extends ReaderAccount {
   int automaticAttempts = 0;
   int cancellations = 0;
   final brokerRequests = <bool>[];
-  final manualPasskeys = <String?>[];
+  final manualPasskeys = <String>[];
   final passwordRequests = <(String, String, String?)>[];
 
   @override
@@ -42,10 +42,7 @@ class _LoginAccount extends ReaderAccount {
   }
 
   @override
-  Future<void> signInWithPasskey({
-    String? identifier,
-    bool immediatelyAvailable = false,
-  }) async {
+  Future<void> signInWithPasskey({required String identifier}) async {
     manualPasskeys.add(identifier);
   }
 
@@ -158,7 +155,7 @@ void main() {
   });
 
   testWidgets(
-    'offers the saved credential automatically once and keeps manual entry',
+    'offers the Pass broker once and asks for an account before opening the key picker',
     (tester) async {
       final account = _LoginAccount();
       addTearDown(account.dispose);
@@ -167,6 +164,16 @@ void main() {
       expect(_field('identifier'), findsOneWidget);
       expect(_field('password'), findsOneWidget);
       expect(find.textContaining('браузер'), findsNothing);
+      await _press(tester, 'Войти с ключом доступа');
+      expect(
+        find.text('Введите логин или email для входа с ключом'),
+        findsOneWidget,
+      );
+      expect(account.manualPasskeys, isEmpty);
+      expect(
+        tester.widget<TextField>(_field('identifier')).focusNode!.hasFocus,
+        isTrue,
+      );
       await tester.enterText(_field('identifier'), 'reader@example.test ');
       await _press(tester, 'Войти с ключом доступа');
       expect(account.manualPasskeys, ['reader@example.test']);

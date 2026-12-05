@@ -18,6 +18,7 @@ class ReaderLogin extends StatefulWidget {
 
 class _ReaderLoginState extends State<ReaderLogin> {
   final _identifier = TextEditingController();
+  final _identifierFocus = FocusNode();
   final _password = TextEditingController();
   final _totp = TextEditingController();
   String? _validationError;
@@ -35,6 +36,7 @@ class _ReaderLoginState extends State<ReaderLogin> {
   @override
   void dispose() {
     _identifier.dispose();
+    _identifierFocus.dispose();
     _password.dispose();
     _totp.dispose();
     super.dispose();
@@ -82,12 +84,17 @@ class _ReaderLoginState extends State<ReaderLogin> {
   Future<void> _submitPasskey() async {
     final account = widget.account;
     if (account.busy) return;
+    final identifier = _identifier.text.trim();
+    if (identifier.isEmpty) {
+      setState(
+        () => _validationError = 'Введите логин или email для входа с ключом',
+      );
+      _identifierFocus.requestFocus();
+      return;
+    }
     _clearValidation('');
     FocusScope.of(context).unfocus();
-    final identifier = _identifier.text.trim();
-    await account.signInWithPasskey(
-      identifier: identifier.isEmpty ? null : identifier,
-    );
+    await account.signInWithPasskey(identifier: identifier);
   }
 
   Future<void> _submitBroker({bool qrOnly = false}) async {
@@ -119,6 +126,7 @@ class _ReaderLoginState extends State<ReaderLogin> {
           OxwaldTextField(
             key: const ValueKey('reader-login-identifier'),
             controller: _identifier,
+            focusNode: _identifierFocus,
             label: 'Логин или email',
             keyboardType: TextInputType.emailAddress,
             textInputAction: TextInputAction.next,

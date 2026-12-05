@@ -379,39 +379,42 @@ void main() {
     expect(find.text('Библиотека'), findsNothing);
   });
 
-  test('saved credential is attempted once and explicit sign-out suppresses it across restore', () async {
-    final transport = _SavedPasskeyAuth(
-      issuer: issuer,
-      channel: channel,
-      storage: storage,
-    );
-    final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
-    final account = ReaderAccount(
-      auth: transport,
-      storage: storage,
-      credentials: credentials,
-    );
-    addTearDown(account.dispose);
-    await account.restore();
-    expect(account.canOfferSavedCredential, isTrue);
-    await account.tryAvailableCredential();
-    await account.tryAvailableCredential();
-    expect(credentials.immediateAttempts, [true]);
-    expect(transport.grantCount, 1);
-    expect(account.error, isNull);
+  test(
+    'does not open a discoverable key picker when no Pass broker is available',
+    () async {
+      final transport = _SavedPasskeyAuth(
+        issuer: issuer,
+        channel: channel,
+        storage: storage,
+      );
+      final credentials = _ImmediateCredential(relyingPartyId: issuer.host);
+      final account = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(account.dispose);
+      await account.restore();
+      expect(account.canOfferSavedCredential, isFalse);
+      await account.tryAvailableCredential();
+      await account.tryAvailableCredential();
+      expect(credentials.immediateAttempts, isEmpty);
+      expect(transport.grantCount, 0);
+      expect(account.error, isNull);
 
-    await account.signOut();
-    final restored = ReaderAccount(
-      auth: transport,
-      storage: storage,
-      credentials: credentials,
-    );
-    addTearDown(restored.dispose);
-    await restored.restore();
-    expect(restored.canOfferSavedCredential, isFalse);
-    await restored.tryAvailableCredential();
-    expect(transport.grantCount, 1);
-  });
+      await account.signOut();
+      final restored = ReaderAccount(
+        auth: transport,
+        storage: storage,
+        credentials: credentials,
+      );
+      addTearDown(restored.dispose);
+      await restored.restore();
+      expect(restored.canOfferSavedCredential, isFalse);
+      await restored.tryAvailableCredential();
+      expect(transport.grantCount, 0);
+    },
+  );
 
   testWidgets(
     'offline refresh retries only while foreground with a saved session',
@@ -481,7 +484,7 @@ void main() {
       issuer: issuer,
       channel: channel,
       storage: storage,
-    );
+    )..allowedCredentials = ['aWQ'];
     final credentials = _ImmediateCredential(
       relyingPartyId: issuer.host,
       issue: ReaderCredentialIssue.cancelled,
@@ -493,14 +496,14 @@ void main() {
     );
     addTearDown(account.dispose);
     await account.restore();
-    await account.signInWithPasskey();
+    await account.signInWithPasskey(identifier: 'reader@example.test');
     expect(account.error, 'Выбор ключа отменён. Попробуйте ещё раз');
     expect(account.passkeyStage, isNull);
     expect(transport.approvals, 0);
   });
 
   testWidgets(
-    'discoverable and older Pass options require a UUID even with typed login',
+    'rejects unscoped options before Android and polls only after named approval',
     (tester) async {
       final transport = _SavedPasskeyAuth(
         issuer: issuer,
@@ -516,23 +519,17 @@ void main() {
       addTearDown(account.dispose);
       await account.restore();
 
-      for (final (identifier, handle) in [
-        (null, null),
-        ('reader@example.test', null),
-        ('reader@example.test', 'null'),
-        ('reader@example.test', 'dXNlcg'),
-        ('reader@example.test', '${'a' * 21}!'),
-      ]) {
-        credentials.userHandle = handle;
-        await account.signInWithPasskey(identifier: identifier);
-        expect(
-          account.error,
-          contains('Выберите другой ключ или войдите с паролем'),
-        );
-        expect(transport.identifier, identifier);
-        expect(transport.approvals, 0);
-      }
+      await account.signInWithPasskey(identifier: '  ');
+      expect(transport.grantCount, 0);
+      await account.signInWithPasskey(identifier: 'reader@example.test');
+      expect(
+        account.error,
+        contains('не подготовил ключи для указанного аккаунта'),
+      );
+      expect(credentials.requests, 0);
+      expect(transport.approvals, 0);
 
+      transport.allowedCredentials = ['aWQ'];
       credentials.userHandle = _base64(List<int>.filled(16, 5));
       final signIn = account.signInWithPasskey(
         identifier: 'reader@example.test',
@@ -577,10 +574,6 @@ void main() {
       expect(transport.approvals, 0);
 
       credentials.rawId = 'aWQ';
-      await account.signInWithPasskey();
-      expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
-      expect(transport.approvals, 0);
-
       credentials.userHandle = 'dXNlcg';
       await account.signInWithPasskey(identifier: 'reader@example.test');
       expect(account.error, contains('Ключ не вернул идентификатор аккаунта'));
@@ -709,7 +702,7 @@ void main() {
       await account.tryAvailableCredential();
       expect(bridge.requests, isEmpty);
       expect(transport.exchanges, isEmpty);
-      expect(credentials.immediateAttempts, [true]);
+      expect(credentials.immediateAttempts, isEmpty);
     },
   );
 }
@@ -823,6 +816,7 @@ final class _ReturnedCredential extends ReaderCredentials {
 
   String? userHandle;
   String rawId = 'aWQ';
+  int requests = 0;
 
   @override
   bool get supported => true;
@@ -831,14 +825,17 @@ final class _ReturnedCredential extends ReaderCredentials {
   Future<Map<String, dynamic>> assertion(
     Map<String, dynamic> publicKey, {
     required bool immediatelyAvailable,
-  }) async => {
-    'id': 'test-credential',
-    'rawId': rawId,
-    'response': {
-      'authenticatorData': 'dGVzdA',
-      if (userHandle case final handle?) 'userHandle': handle,
-    },
-  };
+  }) async {
+    requests++;
+    return {
+      'id': 'test-credential',
+      'rawId': rawId,
+      'response': {
+        'authenticatorData': 'dGVzdA',
+        if (userHandle case final handle?) 'userHandle': handle,
+      },
+    };
+  }
 }
 
 final class _SavedPasskeyAuth extends PassReaderAuth {

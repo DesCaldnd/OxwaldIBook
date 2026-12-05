@@ -69,7 +69,6 @@ class ReaderAccount extends ChangeNotifier {
   bool _busy = false;
   bool _online = false;
   bool _needsTotp = false;
-  bool _nativeAuthUnavailable = false;
   bool _automaticCredentialTried = false;
   bool _suppressAutomaticCredential = false;
   bool _credentialPrompt = false;
@@ -94,7 +93,7 @@ class ReaderAccount extends ChangeNotifier {
       !_busy &&
       !_disposed &&
       !isAuthenticated &&
-      (_brokerSupported || (passkeySupported && !_nativeAuthUnavailable)) &&
+      _brokerSupported &&
       !_automaticCredentialTried &&
       !_suppressAutomaticCredential;
   String? get error => _error;
@@ -213,16 +212,9 @@ class ReaderAccount extends ChangeNotifier {
   Future<void> tryAvailableCredential() async {
     if (!canOfferSavedCredential) return;
     _automaticCredentialTried = true;
-    if (_brokerSupported) {
-      var attempted = false;
-      await _runSignIn((operation) async {
-        attempted = await _tryBroker(operation);
-      });
-      if (attempted || _error != null || _disposed || isAuthenticated) return;
-    }
-    if (passkeySupported && !_nativeAuthUnavailable) {
-      await signInWithPasskey(immediatelyAvailable: true);
-    }
+    await _runSignIn((operation) async {
+      await _tryBroker(operation);
+    });
   }
 
   Future<bool> _tryBroker(int operation) async {
@@ -233,14 +225,16 @@ class ReaderAccount extends ChangeNotifier {
 
     final pkce = await PkceChallenge.generate();
     if (!_current(operation)) return true;
-    final result = await _broker.tryAuthorize(AndroidSsoRequest(
-      clientId: readerAppId,
-      codeChallenge: pkce.codeChallenge,
-      scopes: readerScopes,
-      state: PkceChallenge.generateState(),
-      packageName: _passBrokerPackage,
-      action: _passBrokerAction,
-    ));
+    final result = await _broker.tryAuthorize(
+      AndroidSsoRequest(
+        clientId: readerAppId,
+        codeChallenge: pkce.codeChallenge,
+        scopes: readerScopes,
+        state: PkceChallenge.generateState(),
+        packageName: _passBrokerPackage,
+        action: _passBrokerAction,
+      ),
+    );
     if (!_current(operation) || result == null) return true;
     if (result.redirectUri != _passBrokerRedirect) {
       throw const PassAuthFailure('invalid_redirect');
@@ -254,63 +248,61 @@ class ReaderAccount extends ChangeNotifier {
     return true;
   }
 
-  Future<void> signInWithPasskey({
-    String? identifier,
-    bool immediatelyAvailable = false,
-  }) => _runSignIn((operation) async {
+  Future<void> signInWithPasskey({required String identifier}) => _runSignIn((
+    operation,
+  ) async {
     _needsTotp = false;
     _passwordGrant = null;
     if (!passkeySupported) {
       throw const ReaderCredentialException(ReaderCredentialIssue.unavailable);
     }
-    final login = identifier?.trim();
-    if (login != null && login.length > 320)
+    final login = identifier.trim();
+    if (login.isEmpty || login.length > 320) {
       throw const PassAuthFailure('invalid_credentials');
+    }
     _showPasskeyStage(ReaderPasskeyStage.requesting);
     final grant = await _auth.authorizeDevice();
     if (!_current(operation)) return;
     final challenge = await _auth.beginDevicePasskey(grant, identifier: login);
     if (!_current(operation)) return;
+    final offered = challenge.publicKey['allowCredentials'];
+    if (offered is! List || offered.isEmpty) {
+      throw const PassAuthFailure('unscoped_passkey_challenge');
+    }
     _showPasskeyStage(ReaderPasskeyStage.choosing);
     _credentialPrompt = true;
     late final Map<String, dynamic> assertion;
     try {
       assertion = await _credentials.assertion(
         challenge.publicKey,
-        immediatelyAvailable: immediatelyAvailable,
+        immediatelyAvailable: false,
       );
     } finally {
       if (_current(operation)) _credentialPrompt = false;
     }
     if (!_current(operation)) return;
-    final offered = challenge.publicKey['allowCredentials'];
-    final namedCredentials =
-        login?.isNotEmpty == true && offered is List && offered.isNotEmpty
-        ? offered
-        : null;
-    if (namedCredentials != null) {
-      final selected = _canonicalCredentialId(assertion['rawId']);
-      if (selected == null ||
-          !namedCredentials.any(
-            (option) =>
-                option is Map &&
-                option['type'] == 'public-key' &&
-                _canonicalCredentialId(option['id']) == selected,
-          )) {
-        throw const ReaderCredentialException(
-          ReaderCredentialIssue.credentialMismatch,
-        );
-      }
+    final selected = _canonicalCredentialId(assertion['rawId']);
+    if (selected == null ||
+        !offered.any(
+          (option) =>
+              option is Map &&
+              option['type'] == 'public-key' &&
+              _canonicalCredentialId(option['id']) == selected,
+        )) {
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.credentialMismatch,
+      );
     }
     final response = assertion['response'];
     if (response is! Map) {
-      throw const ReaderCredentialException(ReaderCredentialIssue.emptyAssertion);
+      throw const ReaderCredentialException(
+        ReaderCredentialIssue.emptyAssertion,
+      );
     }
     final userHandle = response['userHandle'];
     final handleMissing = userHandle == null || userHandle == '';
-    if ((handleMissing && namedCredentials == null) ||
-        (!handleMissing &&
-            (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle)))) {
+    if (!handleMissing &&
+        (userHandle is! String || !_deviceUserHandle.hasMatch(userHandle))) {
       throw const ReaderCredentialException(
         ReaderCredentialIssue.invalidUserHandle,
       );
@@ -320,7 +312,7 @@ class ReaderAccount extends ChangeNotifier {
     if (!_current(operation)) return;
     _showPasskeyStage(ReaderPasskeyStage.waitingForToken);
     await _waitForApproval(grant, operation);
-  }, quietlyIfNoCredential: immediatelyAvailable);
+  });
 
   static String? _canonicalCredentialId(Object? value) {
     if (value is! String ||
@@ -367,10 +359,7 @@ class ReaderAccount extends ChangeNotifier {
     await _waitForApproval(grant, operation);
   });
 
-  Future<void> _runSignIn(
-    Future<void> Function(int) run, {
-    bool quietlyIfNoCredential = false,
-  }) async {
+  Future<void> _runSignIn(Future<void> Function(int) run) async {
     if (_busy || isAuthenticated || _disposed) return;
     final operation = ++_operation;
     _error = null;
@@ -381,8 +370,6 @@ class ReaderAccount extends ChangeNotifier {
     } on Exception catch (error) {
       if (_current(operation)) {
         if (error is PassAuthFailure) {
-          if (error.code == 'native_auth_unavailable')
-            _nativeAuthUnavailable = true;
           if (error.code == 'totp_required') _needsTotp = true;
           if (const {'expired_token', 'invalid_grant'}.contains(error.code))
             _passwordGrant = null;
@@ -392,6 +379,7 @@ class ReaderAccount extends ChangeNotifier {
             'OxwaldIBook ещё не зарегистрирован в OxwaldPass',
           PassAuthFailure(code: 'native_auth_unavailable') =>
             'Для входа в приложении нужно обновление сервера OxwaldPass',
+          PassAuthFailure(code: 'unscoped_passkey_challenge') => 'OxwaldPass не подготовил ключи для указанного аккаунта. Войдите через OxwaldPass или с паролем',
           PassAuthFailure(code: 'totp_required') =>
             'Введите код двухфакторной защиты',
           PassAuthFailure(code: 'invalid_credentials')
@@ -404,14 +392,8 @@ class ReaderAccount extends ChangeNotifier {
           PassAuthFailure(code: 'access_denied') => 'Вход отклонён',
           PassAuthFailure(code: 'expired_token') =>
             'Код истёк. Запросите новый',
-          ReaderCredentialException(issue: ReaderCredentialIssue.cancelled)
-              when quietlyIfNoCredential =>
-            null,
           ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
             'Выбор ключа отменён. Попробуйте ещё раз',
-          ReaderCredentialException(issue: ReaderCredentialIssue.unavailable)
-              when quietlyIfNoCredential =>
-            null,
           ReaderCredentialException(issue: ReaderCredentialIssue.unavailable) =>
             'На устройстве нет доступного ключа OxwaldPass',
           ReaderCredentialException(
@@ -426,26 +408,31 @@ class ReaderAccount extends ChangeNotifier {
             issue: ReaderCredentialIssue.invalidUserHandle,
           ) =>
             'Ключ не вернул идентификатор аккаунта OxwaldPass. Выберите другой ключ или войдите с паролем',
-          ReaderCredentialException(issue: ReaderCredentialIssue.credentialMismatch) =>
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.credentialMismatch,
+          ) =>
             'Выбранный ключ не подходит для указанного аккаунта. Проверьте логин или войдите с паролем',
           ReaderCredentialException(
             issue: ReaderCredentialIssue.notAuthenticated,
           ) =>
             'Android не завершил проверку для выбранного ключа. Подтвердите её на устройстве или войдите с паролем',
-          ReaderCredentialException(issue: ReaderCredentialIssue.timedOut) =>
-            'Время подтверждения ключа в Android истекло. Попробуйте снова или войдите с паролем',
+          ReaderCredentialException(issue: ReaderCredentialIssue.timedOut) => 'Время подтверждения ключа в Android истекло. Попробуйте снова или войдите с паролем',
           ReaderCredentialException(
             issue: ReaderCredentialIssue.syncUnavailable,
           ) =>
             'Менеджеру ключей Android не удалось открыть сохранённый ключ. Выберите другой ключ или войдите с паролем',
-          ReaderCredentialException(issue: ReaderCredentialIssue.domData) =>
-            'Android вернул ошибку данных ключа. Выберите другой ключ или войдите с паролем',
-          ReaderCredentialException(issue: ReaderCredentialIssue.domNotAllowed) =>
+          ReaderCredentialException(issue: ReaderCredentialIssue.domData) => 'Android вернул ошибку данных ключа. Выберите другой ключ или войдите с паролем',
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.domNotAllowed,
+          ) =>
             'Android не разрешил подтвердить выбранный ключ. Проверьте блокировку устройства или войдите с паролем',
-          ReaderCredentialException(issue: ReaderCredentialIssue.domInvalidState) =>
+          ReaderCredentialException(
+            issue: ReaderCredentialIssue.domInvalidState,
+          ) =>
             'Выбранный ключ недоступен в текущем состоянии Android. Выберите другой ключ или войдите с паролем',
           ReaderCredentialException(
-            issue: ReaderCredentialIssue.providerFailure || ReaderCredentialIssue.domUnknown,
+            issue: ReaderCredentialIssue.providerFailure ||
+                ReaderCredentialIssue.domUnknown,
           ) =>
             'Менеджер ключей Android не смог использовать выбранный ключ. Выберите другой ключ или войдите с паролем',
           _ => _passkeyStageError(),
@@ -648,7 +635,6 @@ class ReaderAccount extends ChangeNotifier {
     _principal = principal;
     _online = true;
     _suppressAutomaticCredential = false;
-    _nativeAuthUnavailable = false;
     _error = null;
     _changed();
   }
@@ -828,13 +814,14 @@ class ReaderAndroidSso implements AndroidSsoBridge {
   @override
   Future<String?> getPackageSigningCertSha256(String packageName) =>
       packageName == _passBrokerPackage
-          ? _channel.invokeMethod<String>('brokerCertificate')
-          : Future.value();
+      ? _channel.invokeMethod<String>('brokerCertificate')
+      : Future.value();
 
   @override
   Future<AndroidSsoResult?> launchSsoIntent(AndroidSsoRequest request) async {
     if (request.packageName != _passBrokerPackage ||
-        request.action != _passBrokerAction) return null;
+        request.action != _passBrokerAction)
+      return null;
     final result = await _channel.invokeMapMethod<String, String>('authorize', {
       'client_id': request.clientId,
       'code_challenge': request.codeChallenge,
