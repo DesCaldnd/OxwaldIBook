@@ -60,13 +60,18 @@ jobs:
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
         run: |
+          export OXIBOOK_CHROME_LOG="$RUNNER_TEMP/oxibook-chrome.log"
           cat > "$RUNNER_TEMP/oxibook-chrome" <<'EOF'
           #!/usr/bin/env bash
           exec "$CHROME_PATH" --no-sandbox --disable-background-networking \
-            --host-resolver-rules='MAP * ~NOTFOUND' "$@"
+            --host-resolver-rules='MAP * ~NOTFOUND' "$@" 2>> "$OXIBOOK_CHROME_LOG"
           EOF
           chmod +x "$RUNNER_TEMP/oxibook-chrome"
-          OXIBOOK_BROWSER="$RUNNER_TEMP/oxibook-chrome" node --test oxibook.test.cjs
+          OXIBOOK_BROWSER="$RUNNER_TEMP/oxibook-chrome" node --test oxibook.test.cjs || {
+            status=$?
+            if [[ -f "$OXIBOOK_CHROME_LOG" ]]; then tail -n 40 "$OXIBOOK_CHROME_LOG"; fi
+            exit "$status"
+          }
 
   linux-goldens:
     if: github.repository == 'DesCaldnd/OxwaldIBook'

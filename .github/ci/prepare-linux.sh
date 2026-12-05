@@ -61,8 +61,8 @@ printf 'LD_LIBRARY_PATH=%s/root/usr/lib/x86_64-linux-gnu:%s/root/lib/x86_64-linu
   "$runtime" "$runtime" "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 printf '%s/root/usr/bin\n' "$runtime" >> "$GITHUB_PATH"
 
-if [[ "$mode" == golden ]]; then
-  # Capture and playback use these two exact font packages.
+if [[ "$mode" == golden || "$mode" == web ]]; then
+  # Rendering uses these exact fonts even on minimal runner images.
   download_font_package() {
     local package=$1 digest=$2 archive="$runtime/$1.deb"
     curl --fail --silent --show-error --location \
