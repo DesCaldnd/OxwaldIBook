@@ -681,6 +681,34 @@ void main() {
     expect(transport.grantCount, 0);
   });
 
+  test('a new Pass approval replaces a revoked reader device key', () async {
+    final bridge = _BrokerBridgeFixture()..code = 'one-time-code';
+    final transport = _BrokerAuth(
+      issuer: issuer,
+      channel: channel,
+      storage: storage,
+    );
+    final account = ReaderAccount(
+      auth: transport,
+      storage: storage,
+      credentials: _ImmediateCredential(relyingPartyId: issuer.host),
+      bridge: bridge,
+    );
+    addTearDown(account.dispose);
+    await account.restore();
+    await account.signIn();
+    final initialKey = transport.deviceKeys.single;
+    await account.signOut();
+    transport.revokedKey = initialKey;
+
+    await account.signIn();
+
+    expect(account.userId, 'test-user');
+    expect(transport.deviceKeys, hasLength(3));
+    expect(transport.deviceKeys[1], initialKey);
+    expect(transport.deviceKeys.last, isNot(initialKey));
+  });
+
   test(
     'an untrusted Pass package never gets an IBook authorization request',
     () async {
@@ -744,6 +772,8 @@ final class _BrokerAuth extends _SavedPasskeyAuth {
   });
 
   final exchanges = <(String, String, String)>[];
+  final deviceKeys = <String>[];
+  String? revokedKey;
 
   @override
   Future<Map<String, dynamic>> exchange(
@@ -777,7 +807,12 @@ final class _BrokerAuth extends _SavedPasskeyAuth {
     String token,
     String userId,
     List<int> publicKey,
-  ) async => 'test-device';
+  ) async {
+    final key = base64Encode(publicKey);
+    deviceKeys.add(key);
+    if (key == revokedKey) throw const PassAuthFailure('device_revoked');
+    return 'test-device';
+  }
 
   @override
   Future<proto.OfflinePassport> issuePassport(

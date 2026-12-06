@@ -390,6 +390,7 @@ class ReaderAccount extends ChangeNotifier {
           PassAuthFailure(code: 'rate_limited') =>
             'Слишком много попыток. Попробуйте позже',
           PassAuthFailure(code: 'access_denied') => 'Вход отклонён',
+          PassAuthFailure(code: 'device_revoked') => 'Доступ с устройства отозван. Войдите снова, чтобы зарегистрировать устройство',
           PassAuthFailure(code: 'expired_token') =>
             'Код истёк. Запросите новый',
           ReaderCredentialException(issue: ReaderCredentialIssue.cancelled) =>
@@ -595,11 +596,25 @@ class ReaderAccount extends ChangeNotifier {
       if (!_current(operation)) return;
       _session = rotated;
     }
-    final deviceId = await _auth.getOrRegisterDevice(
+    Future<String> register() async => _auth.getOrRegisterDevice(
       access,
       confirmed.userId,
       await _key.getPublicKeyBytes(),
     );
+    String deviceId;
+    try {
+      deviceId = await register();
+    } on PassAuthFailure catch (failure) {
+      // Refreshing a saved session must never enroll a replacement device.
+      if (previous != null ||
+          failure.code != 'device_revoked' ||
+          !_current(operation)) {
+        rethrow;
+      }
+      await _key.clear();
+      if (!_current(operation)) return;
+      deviceId = await register();
+    }
     final principal = AuthPrincipal.fromJson({
       ...confirmed.toJson(),
       'device_id': deviceId,
