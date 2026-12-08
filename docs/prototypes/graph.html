@@ -1,0 +1,892 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101320">
+  <title>Карта пути · OxwaldIBook</title>
+  <style>
+    /* Google Material Icons, CC BY 4.0, subset from the Flutter SDK.
+       https://github.com/google/material-design-icons
+       https://creativecommons.org/licenses/by/4.0/ */
+    @font-face {
+      font-family: "Reader Icons";
+      src: url("data:font/otf;base64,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") format("opentype");
+    }
+    :root {
+      color-scheme: dark;
+      --base: #101320;
+      --shell: #12182a;
+      --panel: #1b2133;
+      --line: #333b53;
+      --selected: #303f79;
+      --blue: #a9b9ee;
+      --gold: #e7ba87;
+      --muted: #afb6ca;
+      --ink: #f0f0f6;
+      --serif: Georgia, 'Times New Roman', serif;
+      font: 16px/1.45 system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--base);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 0; }
+    h1, h2, p { margin: 0; }
+    h1, h2 { font-family: var(--serif); font-weight: 400; }
+    h1 { font-size: 2.25rem; line-height: 1.08; }
+    h2 { font-size: 1.65rem; line-height: 1.15; }
+    button, select { font: inherit; color: inherit; }
+    button {
+      min-height: 44px;
+      padding: 8px 13px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel);
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--blue); background: #232e49; }
+    button:disabled { opacity: .46; cursor: default; }
+    button:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid #ffe2b7;
+      outline-offset: 3px;
+    }
+    button.primary { color: #201910; background: var(--gold); border-color: var(--gold); font-weight: 700; }
+    button.primary:hover { background: #f2cfa0; }
+    [hidden] { display: none !important; }
+    .subtle { color: var(--muted); font-size: .875rem; }
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .preview {
+      --preview-toolbar: 47px;
+      --device-bottom: var(--preview-toolbar);
+      height: 100dvh;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) var(--preview-toolbar);
+    }
+    .device {
+      position: relative;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr);
+      min-width: 0;
+      min-height: 0;
+    }
+    .shell {
+      position: relative;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      overflow: hidden;
+      background: var(--base);
+    }
+    .device:has(dialog[open]) .shell::after {
+      content: '';
+      position: absolute;
+      z-index: 1;
+      inset: 0;
+      background: #070a13bc;
+      pointer-events: none;
+    }
+    .bar, .navigation {
+      display: flex;
+      align-items: center;
+    }
+    .bar {
+      grid-row: 1;
+      min-height: 54px;
+      padding: 3px 8px 3px 16px;
+      background: var(--shell);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex: 1; font-size: 14px; font-weight: 700; }
+    .mark { width: 32px; height: 32px; display: block; flex: none; }
+    .icon {
+      display: inline-block;
+      flex: none;
+      font: 20px/1 "Reader Icons";
+      letter-spacing: normal;
+    }
+    .header-button {
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      font-size: 19px;
+    }
+    .header-button .icon { font-size: 24px; }
+    .header-button:disabled, .navigation button:disabled { opacity: 1; }
+    .header-button:disabled:hover, .navigation button:disabled:hover { background: transparent; color: inherit; }
+    .preview-controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #090c15;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      padding: 0 10px;
+    }
+    .sample-picker { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .sample-picker select {
+      min-height: 44px;
+      max-width: 100%;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+    }
+    .sample-picker option { background: var(--base); }
+    main { grid-row: 2; min-width: 0; min-height: 0; overflow: auto; }
+    .navigation {
+      grid-row: 3;
+      justify-content: center;
+      border-top: 1px solid var(--line);
+      padding: 5px 5px max(5px, env(safe-area-inset-bottom));
+      background: #131929;
+    }
+    .navigation button {
+      min-width: 0;
+      min-height: 48px;
+      flex: 1;
+      padding: 5px 1px;
+      display: grid;
+      align-content: center;
+      justify-items: center;
+      border: 0;
+      border-radius: 10px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 11px;
+      line-height: 1.27;
+    }
+    .navigation button[aria-current="page"] { color: var(--ink); background: var(--selected); }
+    .navigation button:not(:disabled):hover { color: var(--ink); }
+    .navigation button:disabled:hover { color: var(--muted); }
+    .nav-label { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .map-page {
+      display: grid;
+      grid-template-rows: auto minmax(175px, 1fr);
+      min-height: 100%;
+      height: 100%;
+    }
+    .map-head { padding: 18px 16px 9px; }
+    .book { margin-top: 5px; }
+    .map-head .book { margin-bottom: 9px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 4px 13px; font-size: .75rem; color: var(--muted); }
+    .legend span { display: inline-flex; gap: 6px; align-items: center; }
+    .dot { width: 9px; height: 9px; display: inline-block; flex: none; border: 1px solid currentColor; border-radius: 50%; }
+    .dot.current { color: var(--gold); background: var(--gold); }
+    .dot.open { color: var(--blue); background: var(--blue); }
+    .dot.locked { color: var(--muted); border-style: dashed; }
+    .board {
+      position: relative;
+      min-height: 0;
+      margin: 0 8px 10px;
+      overflow: hidden;
+      background: #13192a;
+      border: 1px solid #384360;
+      border-radius: 13px;
+    }
+    .viewport {
+      position: relative;
+      height: 100%;
+      overflow: auto;
+      scrollbar-width: none;
+      background-image: radial-gradient(circle, #53628285 1px, transparent 1px);
+      background-size: 18px 18px;
+      overscroll-behavior: contain;
+      touch-action: none;
+      user-select: none;
+      cursor: grab;
+    }
+    .viewport:focus-visible { outline-offset: -3px; z-index: 1; }
+    .stage { position: relative; }
+    .world { position: absolute; inset: 0 auto auto 0; transform-origin: top left; isolation: isolate; overflow: hidden; }
+    canvas { position: absolute; inset: 0; z-index: -1; }
+    .node {
+      position: absolute;
+      width: 136px;
+      min-height: 66px;
+      padding: 8px 9px 8px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 2px;
+      text-align: left;
+      border-color: #526183;
+      background: #202b45;
+      box-shadow: 0 3px 8px #080c18a8;
+    }
+    .node strong { font: 1rem/1.12 var(--serif); font-weight: 700; }
+    .node .status { color: #d3dcfa; font-size: .7rem; }
+    .node[data-status="current"] {
+      background: #352a31;
+      border-color: var(--gold);
+      box-shadow: inset 3px 0 var(--gold), 0 3px 8px #080c18a8;
+    }
+    .node[data-status="current"] .status { color: #ffe0af; }
+    .node[data-status="locked"] {
+      min-height: 52px;
+      background: #161d30;
+      border-style: dashed;
+      color: #c4cce1;
+      box-shadow: none;
+    }
+    .node[data-status="locked"] strong { font: .81rem/1.15 system-ui, sans-serif; }
+    .center {
+      position: absolute;
+      z-index: 2;
+      right: 12px;
+      bottom: 12px;
+      border-color: #536183;
+      border-radius: 24px;
+      background: #20283c;
+      box-shadow: 0 3px 12px #080c18c7;
+      font-size: .79rem;
+    }
+    .content {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: clamp(16px, 4vw, 34px);
+    }
+    .content .lead { margin: 6px 0 16px; }
+    .reading {
+      min-height: 100%;
+      padding: 18px 10px;
+      color: #e6e1db;
+      background: #171b28;
+    }
+    .reading .chapter { margin-bottom: 6px; color: var(--gold); font-size: .75rem; }
+    .reading p:not(.chapter) { margin-top: 18px; font: 1.25rem/1.65 var(--serif); }
+    .save-list { display: grid; gap: 8px; margin: 15px 0; }
+    .save-list button { width: 100%; padding: 12px; display: flex; align-items: center; gap: 12px; text-align: left; }
+    .save-list button span { display: block; }
+    .save-list .save-icon {
+      flex: none;
+      width: 38px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #536183;
+      border-radius: 10px;
+      background: #253454;
+      color: var(--gold);
+    }
+    .save-list button[aria-current="true"] { border-color: var(--gold); }
+    dialog {
+      border: 1px solid #586585;
+      border-radius: 16px 16px 0 0;
+      padding: 0;
+      width: min(100%, 520px);
+      max-width: 100%;
+      max-height: calc(100dvh - var(--device-bottom) - 12px);
+      margin: auto auto var(--device-bottom);
+      color: var(--ink);
+      background: #20283c;
+      box-shadow: 0 -12px 45px #090e1ac4;
+    }
+    dialog::backdrop { background: transparent; }
+    .sheet { padding: 15px 18px max(16px, env(safe-area-inset-bottom)); }
+    .sheet-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .sheet-header p { color: var(--gold); font-size: .82rem; margin-bottom: 4px; }
+    .sheet h2 { margin-top: 2px; }
+    .close { min-width: 44px; padding: 0; font-size: 1.35rem; line-height: 1; }
+    .sheet .description { color: var(--muted); margin: 12px 0 16px; }
+    .sheet-action { display: flex; flex-wrap: wrap; gap: 8px; }
+    .sheet-action button { flex: 1; }
+    @media (max-width: 349px) {
+      .navigation button { font-size: 10px; }
+      .map-head { padding-top: 14px; }
+    }
+    @media (min-width: 660px) and (max-height: 579px) {
+      .shell {
+        grid-template-columns: 98px minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+      .bar { grid-column: 1 / -1; }
+      main { grid-column: 2; }
+      .navigation {
+        grid-column: 1;
+        grid-row: 2;
+        flex-direction: column;
+        justify-content: flex-start;
+        align-items: stretch;
+        padding: 5px;
+        border-top: 0;
+        border-right: 1px solid var(--line);
+        overflow: auto;
+      }
+      .navigation button { flex: none; }
+      dialog {
+        inset: 0 0 var(--device-bottom) auto;
+        width: min(380px, 48vw);
+        height: calc(100dvh - var(--device-bottom));
+        max-height: none;
+        margin: 0;
+        border-radius: 16px 0 0 16px;
+      }
+      .sheet { padding: 22px; }
+      .map-head { padding-block: 8px 6px; }
+      .map-head .book { margin: 3px 0 4px; }
+      h1 { font-size: 2rem; }
+    }
+    @media (min-width: 760px) and (min-height: 580px) {
+      .preview {
+        --device-width: 426px;
+        --device-height: min(840px, calc(100dvh - 36px));
+        --bezel: 8px;
+        --chin: 15px;
+        --device-bottom: calc((100dvh - var(--device-height)) / 2 + var(--bezel) + var(--chin));
+        grid-template-columns: minmax(0, 1fr) var(--device-width) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        align-items: center;
+        background: radial-gradient(ellipse at 50% 40%, #222b46, #0b0e18 72%);
+      }
+      .device {
+        grid-column: 2;
+        width: var(--device-width);
+        height: var(--device-height);
+        padding: 22px 0 var(--chin);
+        border: var(--bezel) solid #242b3c;
+        border-radius: 39px;
+        background: #080b12;
+        box-shadow: 0 0 0 1px #505974, 0 24px 80px #04060bcf;
+      }
+      .device::before, .device::after {
+        content: '';
+        position: absolute;
+        left: 50%;
+        border-radius: 99px;
+        transform: translateX(-50%);
+      }
+      .device::before { top: 5px; width: 56px; height: 9px; background: #1c2231; }
+      .device::after { bottom: 5px; width: 92px; height: 3px; background: #596176; }
+      .shell { border-radius: 16px 16px 22px 22px; }
+      .preview-controls {
+        grid-column: 3;
+        justify-self: start;
+        margin-inline-start: clamp(10px, 2vw, 28px);
+        padding: 8px;
+        max-width: calc(100% - 16px);
+        border: 1px solid #39425a;
+        border-radius: 12px;
+        background: #151c2d;
+      }
+      .sample-picker { display: grid; gap: 2px; min-width: 0; }
+      .sample-picker select { min-width: 0; width: 100%; padding-inline: 0; }
+      dialog {
+        width: calc(var(--device-width) - 2 * var(--bezel));
+        max-height: calc(var(--device-height) - 48px);
+        border-radius: 16px 16px 21px 21px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="preview">
+    <div class="device">
+      <div class="shell">
+        <header class="bar">
+          <div class="brand"><img class="mark" alt="" src="data:image/png;base64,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">OxwaldIBook</div>
+          <button type="button" class="header-button" data-reader-tool disabled hidden
+              aria-label="На чём я остановился" title="На чём я остановился · вне макета">
+            <span class="icon" aria-hidden="true">&#xf3f9;</span>
+          </button>
+          <button type="button" class="header-button" data-page="map" data-reader-tool hidden
+              aria-label="Карта пути" title="Карта пути">
+            <span class="icon" aria-hidden="true">&#xf0658;</span>
+          </button>
+          <button type="button" class="header-button" disabled
+              aria-label="Настройки чтения" title="Настройки чтения · вне макета">Аа</button>
+        </header>
+
+        <main>
+          <section id="map-page" class="map-page" aria-labelledby="map-title">
+            <div class="map-head">
+              <h1 id="map-title" tabindex="-1">Карта пути</h1>
+              <p class="book subtle">Станция на краю ноября · <span id="map-run"></span></p>
+              <p class="legend">
+                <span><i class="dot current" aria-hidden="true"></i>Вы здесь</span>
+                <span><i class="dot open" aria-hidden="true"></i>Посещено</span>
+                <span><i class="dot locked" aria-hidden="true"></i>Не открыто</span>
+              </p>
+            </div>
+            <div class="board">
+              <div class="viewport" id="viewport" tabindex="0" role="region" aria-label="Граф пути">
+                <div class="stage" id="stage">
+                  <div class="world" id="world">
+                    <canvas aria-hidden="true" id="connections"></canvas>
+                    <div id="nodes"></div>
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="center" id="center">К текущей сцене</button>
+            </div>
+          </section>
+
+          <article class="reading" id="reader-page" aria-labelledby="reader-title" hidden>
+            <h1 id="reader-title" class="sr">Чтение</h1>
+            <p class="chapter" id="reader-run"></p>
+            <h2 id="reader-scene" tabindex="-1"></h2>
+            <p id="reader-text"></p>
+          </article>
+
+          <section class="content" id="saves-page" aria-labelledby="saves-title" hidden>
+            <h1 id="saves-title" tabindex="-1">Сохранения</h1>
+            <p class="subtle lead">Прохождения и закладки</p>
+            <div class="save-list" id="save-list"></div>
+          </section>
+        </main>
+
+        <nav class="navigation" aria-label="Навигация">
+          <button type="button" disabled title="Полка · вне макета">
+            <span class="icon" aria-hidden="true">&#xf1c2;</span><span class="nav-label">Полка</span>
+          </button>
+          <button type="button" data-page="reader" aria-current="page">
+            <span class="icon" aria-hidden="true">&#xef51;</span><span class="nav-label">Чтение</span>
+          </button>
+          <button type="button" disabled title="Журнал · вне макета">
+            <span class="icon" aria-hidden="true">&#xf16c;</span><span class="nav-label">Журнал</span>
+          </button>
+          <button type="button" data-page="saves">
+            <span class="icon" aria-hidden="true">&#xeee5;</span><span class="nav-label">Сохранения</span>
+          </button>
+          <button type="button" disabled title="Аккаунт · вне макета">
+            <span class="icon" aria-hidden="true">&#xee35;</span><span class="nav-label">Аккаунт</span>
+          </button>
+        </nav>
+      </div>
+
+      <dialog id="scene-sheet" aria-labelledby="sheet-title">
+        <div class="sheet">
+          <div class="sheet-header">
+            <div>
+              <p id="sheet-status"></p>
+              <h2 id="sheet-title"></h2>
+            </div>
+            <button type="button" class="close" id="close-sheet" aria-label="Закрыть" autofocus>×</button>
+          </div>
+          <p class="description" id="sheet-description"></p>
+          <div class="sheet-action">
+            <button type="button" id="sheet-back" hidden>Назад</button>
+            <button type="button" class="primary" id="sheet-continue" hidden>Продолжить отсюда</button>
+          </div>
+        </div>
+      </dialog>
+    </div>
+    <aside class="preview-controls">
+      <label class="sample-picker">
+        <span>Сценарий макета</span>
+        <select id="sample">
+          <option value="branched">С ветками</option>
+          <option value="short">Начало книги</option>
+          <option value="long">Большая карта</option>
+        </select>
+      </label>
+    </aside>
+  </div>
+
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const pages = ['map', 'reader', 'saves'];
+    const cardWidth = 136;
+    const cardHeight = 66;
+    const minScale = .85;
+    const maxScale = 1.65;
+
+    // Sample events represent visits. Different visits may share a scene name.
+    const arrival = {id: 'arrival', x: 84, y: 17, title: 'Вокзальный зал',
+      text: 'Часы над кассой отстали на одиннадцать минут. На столе лежала карта линии.'};
+    const archive = {id: 'archive', from: 'arrival', x: 12, y: 111, title: 'Архив',
+      text: 'В шкафу под старым расписанием лежал билет на имя Веры.'};
+    const office = {id: 'office', from: 'arrival', x: 156, y: 111, title: 'Кабинет смотрителя',
+      text: 'Смотритель придвинул керосиновую лампу и открыл журнал дежурств.'};
+    const platform = {id: 'platform', from: 'archive', x: 12, y: 205, title: 'Платформа',
+      text: 'Из тумана донёсся первый гудок. Поезд ещё стоял за поворотом.'};
+    const locked = {id: 'locked', from: 'office', x: 156, y: 214};
+    const carriage = {id: 'carriage', from: 'platform', x: 12, y: 299, title: 'Вагон',
+      text: 'На верхней полке качался фонарь. Свет падал на пустое кресло.'};
+    const returnHall = {id: 'return', from: 'carriage', x: 92, y: 393, title: 'Вокзальный зал',
+      visit: 'Повторное посещение', text: 'Те же часы шли ровно. Теперь у вас был билет.'};
+    const samples = {
+      short: {
+        events: [arrival], width: 304, head: 'arrival', otherRuns: []
+      },
+      branched: {
+        events: [arrival, archive, office, platform, locked], width: 304, head: 'platform',
+        otherRuns: [{name: 'Через смотрителя', event: 'office'}]
+      },
+      long: {
+        events: [
+          arrival, archive, office, platform, locked, carriage, returnHall,
+          {id: 'bridge', from: 'return', x: 12, y: 487, title: 'Мост',
+            text: 'Под перилами шумела вода. Внизу виднелись огни пристани.'},
+          {id: 'waiting', from: 'return', x: 172, y: 487, title: 'Зал ожидания',
+            text: 'На пустой скамье кто-то оставил газету.'},
+          {id: 'yard', from: 'return', x: 332, y: 487, title: 'Служебный двор',
+            text: 'У ворот стояла тележка с мокрым брезентом.'},
+          {id: 'quay', from: 'bridge', x: 12, y: 581, title: 'Пристань',
+            text: 'Лодка на привязи покачивалась у ступеней.'},
+          {id: 'locked-more', from: 'waiting', x: 172, y: 591}
+        ],
+        width: 480, head: 'quay',
+        otherRuns: [
+          {name: 'Через смотрителя', event: 'office'},
+          {name: 'После возвращения', event: 'waiting'},
+          {name: 'Через служебный двор', event: 'yard'}
+        ]
+      }
+    };
+
+    let sample;
+    let activeRun;
+    let runs;
+    let page = 'map';
+    let selectedEvent;
+    let confirming = false;
+    let scale = 1;
+    let graphHeight;
+    let paddingX = 0;
+    let paddingY = 0;
+    const pointers = new Map();
+    let dragOrigin;
+    let moved = false;
+
+    const viewport = byId('viewport');
+    const stage = byId('stage');
+    const world = byId('world');
+    const canvas = byId('connections');
+    const sheet = byId('scene-sheet');
+
+    function eventById(id) {
+      return sample.events.find((event) => event.id === id);
+    }
+
+    function chooseSample() {
+      sample = samples[byId('sample').value];
+      activeRun = {name: 'Первое прохождение', event: sample.head};
+      runs = [activeRun, ...sample.otherRuns];
+      scale = 1;
+      showPage('map', {focusHeading: false});
+    }
+
+    function showPage(next, {focusHeading = true} = {}) {
+      page = next;
+      for (const name of pages) {
+        byId(name + '-page').hidden = name !== page;
+      }
+      const selectedTab = page === 'map' ? 'reader' : page;
+      for (const option of document.querySelectorAll('.navigation button')) {
+        if (option.dataset.page === selectedTab) {
+          option.setAttribute('aria-current', 'page');
+        } else {
+          option.removeAttribute('aria-current');
+        }
+      }
+      document.querySelectorAll('[data-reader-tool]').forEach((button) => {
+        button.hidden = page !== 'reader';
+      });
+      const heading = byId(page + '-title');
+      document.title = heading.textContent + ' · OxwaldIBook';
+
+      if (page === 'map') {
+        renderMap();
+        centerCurrent();
+      } else if (page === 'reader') {
+        const event = eventById(activeRun.event);
+        byId('reader-run').textContent = 'Глава I · ' + activeRun.name;
+        byId('reader-scene').textContent = event.title;
+        byId('reader-text').textContent = event.text;
+      } else {
+        renderSaves();
+      }
+      document.querySelector('main').scrollTop = 0;
+      if (focusHeading) {
+        const focusTarget = page === 'reader' ? byId('reader-scene') : heading;
+        focusTarget.focus({preventScroll: true});
+      }
+    }
+
+    function renderSaves() {
+      const tiles = runs.map((run) => {
+        const tile = document.createElement('button');
+        const icon = document.createElement('span');
+        const details = document.createElement('span');
+        const name = document.createElement('span');
+        const state = document.createElement('span');
+        tile.type = 'button';
+        icon.className = 'icon save-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = '\uE314';
+        name.textContent = run.name;
+        state.className = 'subtle';
+        const event = eventById(run.event);
+        state.textContent = event.title + (activeRun === run ? ' · открыто' : '');
+        if (activeRun === run) tile.setAttribute('aria-current', 'true');
+        details.append(name, state);
+        tile.append(icon, details);
+        tile.addEventListener('click', () => {
+          activeRun = run;
+          showPage('reader');
+        });
+        return tile;
+      });
+      byId('save-list').replaceChildren(...tiles);
+    }
+
+    function activePath() {
+      const path = new Set();
+      for (let event = eventById(activeRun.event); event; event = eventById(event.from)) {
+        path.add(event.id);
+      }
+      return path;
+    }
+
+    function nodeStatus(event) {
+      if (!event.title) return 'Не открыто';
+      if (event.id === activeRun.event) return 'Вы здесь';
+      if (event.visit) return event.visit;
+      return 'Посещено';
+    }
+
+    function renderMap() {
+      byId('map-run').textContent = activeRun.name;
+      const width = sample.width;
+      graphHeight = Math.max(...sample.events.map((event) => event.y + cardHeight)) + 64;
+      const density = Math.max(devicePixelRatio, 1) * maxScale;
+      world.style.width = width + 'px';
+      world.style.height = graphHeight + 'px';
+      sizeStage();
+
+      canvas.width = Math.ceil(width * density);
+      canvas.height = Math.ceil(graphHeight * density);
+      canvas.style.width = width + 'px';
+      canvas.style.height = graphHeight + 'px';
+      const ctx = canvas.getContext('2d');
+      ctx.scale(density, density);
+      drawConnections(ctx, activePath());
+
+      const nodes = sample.events.map((event) => {
+        const node = document.createElement('button');
+        const label = document.createElement('strong');
+        node.type = 'button';
+        node.className = 'node';
+        node.dataset.status = event.title
+          ? (event.id === activeRun.event ? 'current' : 'open')
+          : 'locked';
+        node.style.left = event.x + 'px';
+        node.style.top = event.y + 'px';
+        label.textContent = event.title || 'Не открыто';
+        node.append(label);
+        if (event.title) {
+          const status = document.createElement('span');
+          status.className = 'status';
+          status.textContent = nodeStatus(event);
+          node.append(status);
+        }
+        node.setAttribute('aria-haspopup', 'dialog');
+        node.addEventListener('click', () => openEvent(event));
+        return node;
+      });
+      byId('nodes').replaceChildren(...nodes);
+    }
+
+    function sizeStage() {
+      paddingX = Math.ceil(viewport.clientWidth / 2);
+      paddingY = Math.ceil(viewport.clientHeight / 2);
+      world.style.left = paddingX + 'px';
+      world.style.top = paddingY + 'px';
+      world.style.transform = 'scale(' + scale + ')';
+      stage.style.width = Math.ceil(sample.width * scale) + 2 * paddingX + 'px';
+      stage.style.height = Math.ceil(graphHeight * scale) + 2 * paddingY + 'px';
+    }
+
+    function drawConnections(ctx, path) {
+      for (const event of sample.events) {
+        if (!event.from) continue;
+        const parent = eventById(event.from);
+        const x1 = parent.x + cardWidth / 2;
+        const y1 = parent.y + cardHeight;
+        const x2 = event.x + cardWidth / 2;
+        const y2 = event.y + 1;
+        const middle = y1 + (y2 - y1) / 2;
+        ctx.beginPath();
+        ctx.setLineDash(event.title ? [] : [3, 5]);
+        ctx.strokeStyle = path.has(event.id) ? '#e7ba87' : '#8292ca';
+        ctx.lineWidth = path.has(event.id) ? 2 : 1.5;
+        ctx.lineCap = 'round';
+        ctx.moveTo(x1, y1);
+        ctx.bezierCurveTo(x1, middle, x2, middle, x2, y2);
+        ctx.stroke();
+      }
+    }
+
+    function centerCurrent() {
+      const event = eventById(activeRun.event);
+      const width = sample.width * scale;
+      const height = graphHeight * scale;
+      const offsetX = width < viewport.clientWidth
+        ? (width - viewport.clientWidth) / 2
+        : Math.max(0, Math.min(width - viewport.clientWidth,
+          (event.x + cardWidth / 2) * scale - viewport.clientWidth / 2));
+      const offsetY = Math.max(0, Math.min(height - viewport.clientHeight,
+        (event.y + cardHeight / 2) * scale - viewport.clientHeight / 2));
+      viewport.scrollTo({
+        left: offsetX + paddingX,
+        top: offsetY + paddingY
+      });
+    }
+
+    function zoomAt(nextScale, from, to) {
+      const bounds = viewport.getBoundingClientRect();
+      const centerX = (viewport.scrollLeft + from.x - bounds.left - paddingX) / scale;
+      const centerY = (viewport.scrollTop + from.y - bounds.top - paddingY) / scale;
+      scale = Math.max(minScale, Math.min(maxScale, nextScale));
+      sizeStage();
+      viewport.scrollTo({
+        left: centerX * scale + paddingX - to.x + bounds.left,
+        top: centerY * scale + paddingY - to.y + bounds.top
+      });
+    }
+
+    function point(event) {
+      return {x: event.clientX, y: event.clientY};
+    }
+
+    function pinch([a, b]) {
+      return {
+        center: {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2},
+        size: Math.hypot(a.x - b.x, a.y - b.y)
+      };
+    }
+
+    viewport.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || pointers.size === 2) return;
+      const start = point(event);
+      if (!pointers.size) {
+        dragOrigin = start;
+        moved = false;
+      }
+      pointers.set(event.pointerId, start);
+      event.target.setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener('pointermove', (event) => {
+      if (!pointers.has(event.pointerId)) return;
+      const previous = pointers.get(event.pointerId);
+      const before = [...pointers.values()];
+      const next = point(event);
+      pointers.set(event.pointerId, next);
+      if (pointers.size === 2) {
+        const from = pinch(before);
+        const to = pinch([...pointers.values()]);
+        if (from.size > 0) zoomAt(scale * to.size / from.size, from.center, to.center);
+        moved = true;
+      } else {
+        if (!moved && Math.hypot(next.x - dragOrigin.x, next.y - dragOrigin.y) < 4) return;
+        const from = moved ? previous : dragOrigin;
+        viewport.scrollBy({left: from.x - next.x, top: from.y - next.y});
+        moved = true;
+      }
+    });
+    function releasePointer(event) {
+      pointers.delete(event.pointerId);
+    }
+    viewport.addEventListener('pointerup', releasePointer);
+    viewport.addEventListener('pointercancel', releasePointer);
+    viewport.addEventListener('lostpointercapture', releasePointer);
+    viewport.addEventListener('click', (event) => {
+      if (moved && event.detail) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
+    viewport.addEventListener('wheel', (event) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      const anchor = point(event);
+      zoomAt(scale * Math.exp(-event.deltaY * .006), anchor, anchor);
+    }, {passive: false});
+
+    function openEvent(event) {
+      selectedEvent = event;
+      confirming = false;
+      renderDetails();
+      sheet.showModal();
+    }
+
+    function renderDetails() {
+      const status = byId('sheet-status');
+      const title = byId('sheet-title');
+      const description = byId('sheet-description');
+      const back = byId('sheet-back');
+      const action = byId('sheet-continue');
+      const open = Boolean(selectedEvent.title);
+      const current = selectedEvent.id === activeRun.event;
+
+      status.hidden = !open;
+      status.textContent = open ? nodeStatus(selectedEvent) : '';
+      title.textContent = selectedEvent.title || 'Не открыто';
+      back.hidden = !confirming;
+      action.hidden = !open;
+      if (!open) {
+        description.textContent = 'Сцена появится на карте, когда вы прочитаете её.';
+      } else if (confirming) {
+        title.textContent = 'Продолжить с этой сцены?';
+        description.textContent = 'Откроется новое прохождение со сцены «' +
+          selectedEvent.title + '». «' + activeRun.name + '» останется в сохранениях.';
+        action.textContent = 'Создать ветку';
+      } else {
+        description.textContent = selectedEvent.text;
+        action.textContent = current ? 'Вернуться к чтению' : 'Продолжить отсюда';
+      }
+    }
+
+    byId('sheet-continue').addEventListener('click', () => {
+      if (!selectedEvent.title) return;
+      if (selectedEvent.id !== activeRun.event) {
+        if (!confirming) {
+          confirming = true;
+          renderDetails();
+          byId('sheet-back').focus();
+          return;
+        }
+        const previous = activeRun;
+        const number = runs.length - sample.otherRuns.length;
+        activeRun = {name: 'Новая ветка ' + number, event: selectedEvent.id};
+        runs = [activeRun, previous, ...runs.filter((run) => run !== previous)];
+      }
+      sheet.close();
+      showPage('reader');
+    });
+    byId('sheet-back').addEventListener('click', () => {
+      confirming = false;
+      renderDetails();
+      byId('sheet-continue').focus();
+    });
+    byId('close-sheet').addEventListener('click', () => sheet.close());
+    byId('sample').addEventListener('change', chooseSample);
+    byId('center').addEventListener('click', centerCurrent);
+    document.querySelectorAll('[data-page]').forEach((button) => {
+      button.addEventListener('click', () => showPage(button.dataset.page));
+    });
+    chooseSample();
+    new ResizeObserver(() => {
+      if (page === 'map') {
+        sizeStage();
+        centerCurrent();
+      }
+    }).observe(viewport);
+  </script>
+</body>
+</html>

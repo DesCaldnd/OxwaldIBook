@@ -9,12 +9,13 @@ Book _source(
   List<Object> variables = const [],
   List<Object> quests = const [],
   String title = 'Путь',
+  String revision = '1',
 }) => BookCodec.readSource(
   utf8.encode(
     jsonEncode({
       'format': 1,
       'id': 'test',
-      'revision': '1',
+      'revision': revision,
       'title': title,
       'author': 'Автор',
       'description': 'Тестовая книга',
@@ -55,6 +56,58 @@ ReadingRun _play(ReadingRun run, Iterable<String> choices) {
 }
 
 void main() {
+  test('copies compatible runs as a new revision with independent IDs', () {
+    final old = _source([
+      _scene('start', [_choice('go', 'end'), _choice('leave', 'detour')]),
+      _scene('end'),
+      _scene('detour'),
+    ]);
+    final revised = _source([
+      {
+        ..._scene('start', [_choice('go', 'end')]),
+        'paragraphs': ['Другой текст в начале'],
+      },
+      _scene('end'),
+    ], revision: 'confirmed');
+    final initial = ReadingRun.start(old, 'Начало');
+    final completed = initial.choose('go');
+    final anchor = ReadingAnchor(
+      eventId: completed.head.id,
+      paragraph: 0,
+      offset: 2,
+    );
+    final parent = completed.moveAnchor(anchor);
+    final marked = parent.bookmark('Закладка');
+    final wrongHistory = initial.choose('leave');
+    final wrongText = initial.moveAnchor(
+      ReadingAnchor(eventId: initial.head.id, paragraph: 0, offset: 2),
+    );
+    final imported = BookCodec.copyCompatibleRuns((
+      revised,
+      [parent, marked, wrongHistory, wrongText],
+    ));
+    expect(imported.runs, hasLength(2));
+    final [copy, bookmark] = imported.runs;
+    expect(copy.book, same(revised));
+    expect(copy.id, isNot(parent.id));
+    expect(copy.head.id, parent.head.id);
+    expect(copy.anchor.offset, anchor.offset);
+    expect(bookmark.id, isNot(marked.id));
+    expect(bookmark.parentRunId, copy.id);
+    expect(bookmark.splitEventId, marked.splitEventId);
+    expect(bookmark.isBookmark, isTrue);
+    expect(
+      BookCodec.readLocalSave(BookCodec.writeSave(copy), revised).id,
+      copy.id,
+    );
+    expect(
+      () => BookCodec.readLocalSave(BookCodec.writeSave(parent), revised),
+      throwsFormatException,
+    );
+    expect(wrongHistory.scene.id, 'detour');
+    expect(wrongText.anchor.offset, 2);
+  });
+
   test('a long re-entry history round-trips with distinct visits', () {
     final book = _source([
       _scene('start', [_choice('wait', 'start'), _choice('finish', 'end')]),

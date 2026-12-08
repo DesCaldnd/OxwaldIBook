@@ -274,6 +274,11 @@ extension _Pages on _ShellState {
                   },
             child: const Text('Экспорт .oxibook'),
           ),
+          if (_relatedRevisions(_book).isNotEmpty)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _switchRevision(_book),
+              child: const Text('Версии книги'),
+            ),
           if (_isOnShelf(_book))
             OutlinedButton(
               onPressed: _busy ? null : () => _hideFromShelf(_book),
@@ -378,112 +383,18 @@ extension _Pages on _ShellState {
     ]);
   }
 
-  Widget _mapPage() {
-    final history = _run.history;
-    final source = _runs
-        .where((candidate) => candidate.id == _run.parentRunId)
-        .firstOrNull;
-    final branches = <String, List<ReadingRun>>{};
-    for (final other in _runs) {
-      if (other.parentRunId == _run.id && other.splitEventId != null) {
-        branches.putIfAbsent(other.splitEventId!, () => []).add(other);
+  Widget _mapPage() => _ReaderGraph(
+    key: const ValueKey(_Page.map),
+    current: _withPosition(_run),
+    runs: _bookRuns(_run.book),
+    continueFrom: (run, event) {
+      if (run.id == _run.id && event.id == _withPosition(_run).anchor.eventId) {
+        _go(_Page.reader);
+      } else {
+        _addRun(run.fork(event.id, 'Ветка ${_runs.length + 1}'));
       }
-    }
-    String subtitle(int index, ReadingEvent event) {
-      if (event.kind == EventKind.edit) return 'Правка состояния';
-      if (index + 1 == history.length) return 'Вы здесь';
-      final choices = _run.book.scenes[event.sceneId]!.choices;
-      return choices
-              .where((choice) => choice.id == history[index + 1].choiceId)
-              .firstOrNull
-              ?.label ??
-          'Посещено';
-    }
-
-    Widget column(Widget content) => Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 800),
-        child: SizedBox(width: double.infinity, child: content),
-      ),
-    );
-
-    return ListView.builder(
-      key: const ValueKey(_Page.map),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-      itemCount: history.length + 2,
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return column(
-            _stack([
-              const PageHeading('Карта пути'),
-              Text(
-                '${_run.name} · посещённые сцены',
-                style: const TextStyle(color: muted),
-              ),
-              if (source != null)
-                Tile(
-                  source.name,
-                  'Исходное прохождение',
-                  icon: Icons.account_tree_outlined,
-                  onTap: () => _selectRun(source),
-                ),
-              const SizedBox(height: 12),
-            ]),
-          );
-        }
-        if (index == history.length + 1) {
-          return column(
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: OutlinedButton(
-                onPressed: () => _go(_Page.saves),
-                child: const Text('Все ветки и закладки'),
-              ),
-            ),
-          );
-        }
-        final event = history[index - 1];
-        return column(
-          Container(
-            margin: const EdgeInsets.only(left: 6),
-            padding: const EdgeInsets.only(left: 12),
-            decoration: const BoxDecoration(
-              border: Border(
-                left: BorderSide(color: Color(0xff536895), width: 2),
-              ),
-            ),
-            child: _stack([
-              Tile(
-                _run.book.scenes[event.sceneId]!.title,
-                subtitle(index - 1, event),
-                icon: event.kind == EventKind.edit
-                    ? Icons.edit_note
-                    : Icons.timeline,
-                onTap: () => _go(
-                  _Page.reader,
-                  jump: ReadingAnchor(
-                    eventId: event.id,
-                    paragraph: -1,
-                    offset: 0,
-                  ),
-                ),
-              ),
-              for (final branch in branches[event.id] ?? const <ReadingRun>[])
-                Padding(
-                  padding: const EdgeInsets.only(left: 16),
-                  child: Tile(
-                    branch.name,
-                    branch.isBookmark ? 'Закладка' : 'Ответвление',
-                    icon: Icons.subdirectory_arrow_right,
-                    onTap: () => _selectRun(branch),
-                  ),
-                ),
-            ]),
-          ),
-        );
-      },
-    );
-  }
+    },
+  );
 
   Widget _savesPage() => _stack([
     const PageHeading('Сохранения'),

@@ -82,6 +82,7 @@ typedef ReaderSnapshot = ({
   Map<String, dynamic> settings,
   Set<String> externalImports,
   Set<BookKey> hiddenBooks,
+  Map<BookKey, BookKey> revisionUpdates,
   String? active,
   bool legacy,
 });
@@ -164,6 +165,19 @@ class ReaderStore {
           if (entry case {'book': String id, 'revision': String revision})
             if (loadedKeys.contains((id, revision))) (id, revision),
     };
+    final revisionUpdates = <BookKey, BookKey>{
+      if (json?['revisionUpdates'] case final List entries)
+        for (final entry in entries)
+          if (entry case {
+            'book': String id,
+            'revision': String revision,
+            'previousRevision': String previous,
+          })
+            if (revision != previous &&
+                loadedKeys.contains((id, revision)) &&
+                loadedKeys.contains((id, previous)))
+              (id, revision): (id, previous),
+    };
     if (version == 2) {
       _books
         ..clear()
@@ -184,6 +198,7 @@ class ReaderStore {
           .take(128)
           .toSet(),
       hiddenBooks: hiddenBooks,
+      revisionUpdates: revisionUpdates,
       active: json?['active'] as String?,
       legacy: version == 1,
     );
@@ -266,6 +281,15 @@ class ReaderStore {
         'hiddenBooks': [
           for (final (id, revision) in snapshot.hiddenBooks)
             {'book': id, 'revision': revision},
+        ],
+      if (snapshot.revisionUpdates.isNotEmpty)
+        'revisionUpdates': [
+          for (final entry in snapshot.revisionUpdates.entries)
+            {
+              'book': entry.key.$1,
+              'revision': entry.key.$2,
+              'previousRevision': entry.value.$2,
+            },
         ],
       'active': snapshot.active,
       'books': books,

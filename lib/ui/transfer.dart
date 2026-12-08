@@ -17,6 +17,18 @@ extension _Transfer on _ShellState {
           .where((book) => bookKey(book) == bookKey(preview.book))
           .firstOrNull;
       if (canonical != null) preview = preview.useLocalBook(canonical);
+      final sources = _revisionSources(preview, existing);
+      if (sources.isNotEmpty) {
+        final update = await _chooseRevisionImport(preview.book, sources);
+        if (update == null || !mounted) return;
+        _applyRevisionImport(preview.book, update);
+        _persist();
+        _go(_Page.book);
+        _message(
+          update.previous == null ? 'Книга добавлена' : 'Книга обновлена',
+        );
+        return;
+      }
       final selection = await showDialog<Set<String>>(
         context: context,
         builder: (_) => _ImportDialog(preview, file.name),
