@@ -3,9 +3,13 @@ part of 'oxibook.dart';
 final class ImportPreview {
   final Book book;
   final List<ReadingRun> runs;
+  final bool isStandaloneBook;
 
-  ImportPreview(this.book, Iterable<ReadingRun> runs)
-    : runs = List.unmodifiable(runs);
+  ImportPreview(
+    this.book,
+    Iterable<ReadingRun> runs, {
+    this.isStandaloneBook = false,
+  }) : runs = List.unmodifiable(runs);
 
   /// Reattaches a preview returned by a worker isolate to the exact local
   /// book instance it used for validation, without keeping a second copy.
@@ -17,7 +21,7 @@ final class ImportPreview {
     if (identical(local, book)) return this;
     return ImportPreview(local, [
       for (final run in runs) run._copy(book: local),
-    ]);
+    ], isStandaloneBook: isStandaloneBook);
   }
 }
 
@@ -135,7 +139,11 @@ final class BookCodec {
         return ImportPreview(book, runs);
       }
       if (bytes.length > _bookLimit) _invalid('Файл книги слишком большой');
-      return ImportPreview(_inLibrary(_parseBook(archive), library), const []);
+      return ImportPreview(
+        _inLibrary(_parseBook(archive), library),
+        const [],
+        isStandaloneBook: true,
+      );
     }
     if (bytes.length > _saveLimit) _invalid('Файл сохранения слишком большой');
     final data = _json(bytes);
@@ -198,6 +206,71 @@ final class BookCodec {
   static ReadingRun readLocalSave(List<int> bytes, Book book) {
     if (bytes.length > _saveLimit) _invalid('Файл сохранения слишком большой');
     return _readSave(_json(bytes), book);
+  }
+
+  /// Copies local runs that replay against a different revision of the same
+  /// book. Original run IDs remain bound to their source revision.
+  static ImportPreview copyCompatibleRuns((Book, List<ReadingRun>) source) {
+    final (book, runs) = source;
+    final replayed = <String, ReadingRun>{};
+    for (final run in runs) {
+      if (run.book.id != book.id || run.book.revision == book.revision) {
+        _invalid('Для переноса нужна другая редакция этой книги');
+      }
+      try {
+        final replay = _readSave(
+          _save(run)..['revision'] = book.revision,
+          book,
+        );
+        final anchors = [
+          run.anchor,
+          ...run.checkpoints.map((point) => point.anchor),
+        ];
+        if (anchors.every((anchor) => _sameAnchorText(run, replay, anchor)) &&
+            run.history.every((event) {
+              final hubs = replay.events[event.id]!._closedHubs;
+              return hubs.length == event._closedHubs.length &&
+                  hubs.containsAll(event._closedHubs);
+            })) {
+          replayed[run.id] = replay;
+        }
+      } on FormatException {
+        // The source run remains available with its original book.
+      }
+    }
+    final ids = {for (final id in replayed.keys) id: _newId()};
+    return ImportPreview(book, [
+      for (final run in replayed.values)
+        ReadingRun._(
+          book: book,
+          id: ids[run.id]!,
+          name: run.name,
+          head: run.head,
+          anchor: run.anchor,
+          parentRunId: ids[run.parentRunId],
+          splitEventId: ids.containsKey(run.parentRunId)
+              ? run.splitEventId
+              : null,
+          isBookmark: run.isBookmark,
+          checkpoints: run.checkpoints,
+        ),
+    ]);
+  }
+
+  static bool _sameAnchorText(
+    ReadingRun source,
+    ReadingRun target,
+    ReadingAnchor anchor,
+  ) {
+    if (anchor.paragraph < 0) return true;
+    String? textIn(ReadingRun run) {
+      final paragraphs = run.visibleParagraphs(run.events[anchor.eventId]!);
+      return anchor.paragraph < paragraphs.length
+          ? paragraphs[anchor.paragraph].text
+          : null;
+    }
+
+    return textIn(source) == textIn(target);
   }
 
   static Uint8List writePack(Book book, Iterable<ReadingRun> runs) {

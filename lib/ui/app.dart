@@ -26,11 +26,13 @@ import 'settings_view.dart';
 import 'styles.dart';
 
 part 'pages.dart';
+part 'reader_graph.dart';
 part 'external_open.dart';
 part 'ecosystem_tasks.dart';
 part 'ecosystem_reading.dart';
 part 'story_context.dart';
 part 'transfer.dart';
+part 'book_revisions.dart';
 
 enum _Page {
   library,
@@ -125,6 +127,7 @@ class _Shell extends StatefulWidget {
 class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   final _books = <Book>[];
   final _hiddenBooks = <BookKey>{};
+  final _revisionUpdates = <BookKey, BookKey>{};
   final _runs = <ReadingRun>[];
   final _positions = <String, ReadingAnchor>{};
   final _externalImports = <String>{};
@@ -211,6 +214,9 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         _hiddenBooks
           ..clear()
           ..addAll(snapshot.hiddenBooks);
+        _revisionUpdates
+          ..clear()
+          ..addAll(snapshot.revisionUpdates);
         _runs
           ..clear()
           ..addAll(runs);
@@ -270,6 +276,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
           settings: _settings.toJson(),
           externalImports: Set.of(_externalImports),
           hiddenBooks: Set.of(_hiddenBooks),
+          revisionUpdates: Map.of(_revisionUpdates),
           active: _run.id,
           legacy: false,
         );
@@ -685,6 +692,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
                   child: Text(notice, style: const TextStyle(color: gold)),
                 ),
               Expanded(
+                key: const ValueKey('page-layout'),
                 child: Row(
                   children: [
                     if (landscape && chrome) _nav(true),

@@ -159,9 +159,15 @@ extension _ExternalOpen on _ShellState {
           .where((book) => bookKey(book) == bookKey(preview.book))
           .firstOrNull;
       if (preview.runs.isEmpty) {
+        final sources = _revisionSources(preview, book);
+        if (sources.isNotEmpty) {
+          final update = await _chooseRevisionImport(preview.book, sources);
+          if (update == null || !mounted || !_externalOpenAllowed) return false;
+          _applyRevisionImport(preview.book, update);
+        }
         _rememberExternalImport(id);
         final imported = book ?? preview.book;
-        if (book == null) _books.add(imported);
+        if (book == null && sources.isEmpty) _books.add(imported);
         _hiddenBooks.remove(bookKey(imported));
         final previous = _preferredRun(imported);
         if (previous != null) {

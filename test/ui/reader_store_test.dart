@@ -71,6 +71,7 @@ void main() {
         settings: {'size': 25},
         externalImports: {},
         hiddenBooks: {bookKey(secondSnapshot.books.first)},
+        revisionUpdates: {},
         active: privateRun.id,
         legacy: false,
       ));
