@@ -6,6 +6,7 @@ const _graphLockedHeight = 52.0;
 const _graphRowStep = 100.0;
 const _graphColumnStep = 144.0;
 const _graphInset = 12.0;
+const _graphActionInset = 12.0;
 const _graphCanvas = Color(0xff13192a);
 
 class _GraphVisit {
@@ -171,6 +172,7 @@ class _ReaderGraph extends StatefulWidget {
 
 class _ReaderGraphState extends State<_ReaderGraph> {
   final _transform = TransformationController();
+  final _centerButton = GlobalKey();
   late _GraphLayout _graph = _GraphLayout.build(widget.current, widget.runs);
   Size? _viewport;
 
@@ -195,20 +197,46 @@ class _ReaderGraphState extends State<_ReaderGraph> {
     final viewport = _viewport;
     if (viewport == null) return;
     final scale = _transform.value.getMaxScaleOnAxis();
-    final center = _graph.current.bounds.center * scale;
+    final current = _graph.current.bounds;
+    final center = current.center * scale;
     final width = _graph.size.width * scale;
     final height = _graph.size.height * scale;
-    final x = width <= viewport.width
-        ? (viewport.width - width) / 2
-        : (viewport.width / 2 - center.dx).clamp(viewport.width - width, 0.0);
-    final y = height <= viewport.height
-        ? 0.0
-        : (viewport.height / 2 - center.dy).clamp(
-            viewport.height - height,
-            0.0,
-          );
+    final x =
+        (width <= viewport.width
+                ? (viewport.width - width) / 2
+                : (viewport.width / 2 - center.dx).clamp(
+                    viewport.width - width,
+                    0.0,
+                  ))
+            .toDouble();
+    var y =
+        (height <= viewport.height
+                ? 0.0
+                : (viewport.height / 2 - center.dy).clamp(
+                    viewport.height - height,
+                    0.0,
+                  ))
+            .toDouble();
+    final controlSize = _centerButton.currentContext?.size;
+    if (controlSize != null) {
+      final control = Rect.fromLTWH(
+        viewport.width - controlSize.width - _graphActionInset,
+        viewport.height - controlSize.height - _graphActionInset,
+        controlSize.width,
+        controlSize.height,
+      );
+      final card = Rect.fromLTWH(
+        x + current.left * scale,
+        y + current.top * scale,
+        current.width * scale,
+        current.height * scale,
+      );
+      if (card.overlaps(control)) {
+        y -= math.min(math.max(0, card.top), card.bottom - control.top + 6);
+      }
+    }
     _transform.value = Matrix4.diagonal3Values(scale, scale, scale)
-      ..setTranslationRaw(x.toDouble(), y.toDouble(), 0);
+      ..setTranslationRaw(x, y, 0);
   }
 
   Future<void> _open(_GraphNode node) async {
@@ -303,130 +331,136 @@ class _ReaderGraphState extends State<_ReaderGraph> {
   Widget build(BuildContext context) => Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 800),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Карта пути',
-                  style: TextStyle(
-                    fontFamily: 'serif',
-                    fontSize: 36,
-                    height: 1.08,
-                  ),
+      child: LayoutBuilder(builder: _page),
+    ),
+  );
+
+  Widget _page(BuildContext context, BoxConstraints available) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: available.maxHeight * .42),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 9),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Карта пути',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'serif',
+                  fontSize: 36,
+                  height: 1.08,
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  '${_graph.book.title} · ${widget.current.name}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: muted),
-                ),
-                const SizedBox(height: 8),
-                const Wrap(
-                  spacing: 13,
-                  runSpacing: 4,
-                  children: [
-                    _GraphLegendDot('Вы здесь', gold),
-                    _GraphLegendDot('Посещено', Color(0xffa9b9ee)),
-                    _GraphLegendDot('Не открыто', muted, open: true),
-                  ],
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                '${_graph.book.title} · ${widget.current.name}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: muted),
+              ),
+              const SizedBox(height: 8),
+              const Wrap(
+                spacing: 13,
+                runSpacing: 4,
+                children: [
+                  _GraphLegendDot('Вы здесь', gold),
+                  _GraphLegendDot('Посещено', Color(0xffa9b9ee)),
+                  _GraphLegendDot('Не открыто', muted, open: true),
+                ],
+              ),
+            ],
           ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  if (_viewport != constraints.biggest) {
-                    _viewport = constraints.biggest;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) _centerCurrent();
-                    });
-                  }
-                  return DecoratedBox(
-                    position: DecorationPosition.foreground,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(13),
-                      border: Border.all(color: const Color(0xff384360)),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(13),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          const CustomPaint(painter: _GraphBackground()),
-                          InteractiveViewer.builder(
-                            transformationController: _transform,
-                            boundaryMargin: const EdgeInsets.all(240),
-                            minScale: .85,
-                            maxScale: 1.65,
-                            trackpadScrollCausesScale: true,
-                            builder: (context, viewport) {
-                              final points = [
-                                viewport.point0,
-                                viewport.point1,
-                                viewport.point2,
-                                viewport.point3,
-                              ];
-                              return _nodes(
-                                Rect.fromLTRB(
-                                  points
-                                      .map((point) => point.x)
-                                      .reduce(math.min),
-                                  points
-                                      .map((point) => point.y)
-                                      .reduce(math.min),
-                                  points
-                                      .map((point) => point.x)
-                                      .reduce(math.max),
-                                  points
-                                      .map((point) => point.y)
-                                      .reduce(math.max),
-                                ),
-                              );
-                            },
-                          ),
-                          Positioned(
-                            right: 12,
-                            bottom: 12,
-                            child: OutlinedButton(
-                              onPressed: _centerCurrent,
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                ),
-                                backgroundColor: const Color(0xff20283c),
-                                side: const BorderSide(
-                                  color: Color(0xff536183),
-                                ),
-                                shape: const StadiumBorder(),
-                                elevation: 3,
-                                shadowColor: const Color(0xc7080c18),
+        ),
+      ),
+      Expanded(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (_viewport != constraints.biggest) {
+                _viewport = constraints.biggest;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _centerCurrent();
+                });
+              }
+              return DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(color: const Color(0xff384360)),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(13),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const CustomPaint(painter: _GraphBackground()),
+                      InteractiveViewer.builder(
+                        transformationController: _transform,
+                        boundaryMargin: const EdgeInsets.all(240),
+                        minScale: .85,
+                        maxScale: 1.65,
+                        trackpadScrollCausesScale: true,
+                        builder: (context, viewport) {
+                          final points = [
+                            viewport.point0,
+                            viewport.point1,
+                            viewport.point2,
+                            viewport.point3,
+                          ];
+                          return _nodes(
+                            Rect.fromLTRB(
+                              points.map((point) => point.x).reduce(math.min),
+                              points.map((point) => point.y).reduce(math.min),
+                              points.map((point) => point.x).reduce(math.max),
+                              points.map((point) => point.y).reduce(math.max),
+                            ),
+                          );
+                        },
+                      ),
+                      Positioned(
+                        left: _graphActionInset,
+                        right: _graphActionInset,
+                        bottom: _graphActionInset,
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: OutlinedButton(
+                            key: _centerButton,
+                            onPressed: _centerCurrent,
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
                               ),
-                              child: const Text(
-                                'К текущей сцене',
-                                style: TextStyle(fontSize: 13),
-                              ),
+                              backgroundColor: const Color(0xff20283c),
+                              side: const BorderSide(color: Color(0xff536183)),
+                              shape: const StadiumBorder(),
+                              elevation: 3,
+                              shadowColor: const Color(0xc7080c18),
+                            ),
+                            child: const Text(
+                              'К текущей сцене',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13),
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                  );
-                },
-              ),
-            ),
+                    ],
+                  ),
+                ),
+              );
+            },
           ),
-        ],
+        ),
       ),
-    ),
+    ],
   );
 }
 
@@ -451,7 +485,9 @@ class _GraphLegendDot extends StatelessWidget {
         ),
       ),
       const SizedBox(width: 6),
-      Text(label, style: const TextStyle(fontSize: 12, color: muted)),
+      Flexible(
+        child: Text(label, style: const TextStyle(fontSize: 12, color: muted)),
+      ),
     ],
   );
 }

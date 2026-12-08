@@ -841,6 +841,44 @@ void main() {
     expect(find.textContaining('Ветка'), findsNothing);
   });
 
+  testWidgets('graph keeps the current scene reachable with large text', (
+    tester,
+  ) async {
+    await _openContextBook(tester, graphChoices: true);
+    await _tap(tester, 'Идти на восток →');
+    await _tap(tester, 'К мосту →');
+    await _tap(tester, 'Посмотреть пройденный путь');
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    for (final size in [const Size(320, 568), const Size(568, 320)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final center = find.text('К текущей сцене');
+      expect(center.hitTestable(), findsOneWidget);
+      await tester.tap(center);
+      await tester.pumpAndSettle();
+      final current = find.descendant(
+        of: find.byType(InteractiveViewer),
+        matching: find.text('Вы здесь'),
+      );
+      expect(
+        current.hitTestable(),
+        findsOneWidget,
+        reason:
+            '$size, node: ${tester.getRect(current)}, '
+            'recenter label: ${tester.getRect(center)}',
+      );
+      await tester.tap(current);
+      await tester.pumpAndSettle();
+      expect(find.text('Вернуться к чтению').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Закрыть'));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('sets orientation and reader theme, then reloads preferences', (
     tester,
   ) async {
