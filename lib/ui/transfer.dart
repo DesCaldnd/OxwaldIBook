@@ -44,7 +44,7 @@ extension _Transfer on _ShellState {
         _book = existing ?? preview.book;
       });
       _persist();
-      _go(imports.isEmpty ? _Page.book : _Page.saves);
+      _go(imports.isEmpty ? _Page.book : _Page.saves, savesBook: _book);
       _message(
         imports.isEmpty
             ? 'Книга добавлена'
@@ -81,17 +81,16 @@ extension _Transfer on _ShellState {
     return name.isEmpty ? 'oxwald' : name;
   }
 
-  Future<void> _exportSave() => _export(
-    '${_fileName(_run.book)}.oxibooksave',
-    () => compute(BookCodec.writeSave, _withPosition(_run)),
+  Future<void> _exportSave(ReadingRun run) => _export(
+    '${_fileName(run.book)}.oxibooksave',
+    () => compute(BookCodec.writeSave, _withPosition(run)),
   );
 
-  Future<void> _exportPack() async {
-    final book = _run.book;
+  Future<void> _exportPack(Book book, ReadingRun? active) async {
     final runs = _bookRuns(book);
     final ids = await showDialog<Set<String>>(
       context: context,
-      builder: (_) => _PackDialog(runs, _run.id),
+      builder: (_) => _PackDialog(runs, active?.id),
     );
     if (ids == null || !mounted) return;
     await _export(
@@ -220,14 +219,14 @@ class _ImportDialogState extends State<_ImportDialog> {
 class _PackDialog extends StatefulWidget {
   const _PackDialog(this.runs, this.active);
   final List<ReadingRun> runs;
-  final String active;
+  final String? active;
 
   @override
   State<_PackDialog> createState() => _PackDialogState();
 }
 
 class _PackDialogState extends State<_PackDialog> {
-  late final _selected = {widget.active};
+  late final _selected = <String>{if (widget.active case final active?) active};
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Прохождения в комплекте'),

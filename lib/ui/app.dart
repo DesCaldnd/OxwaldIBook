@@ -338,11 +338,16 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   void _observeRun(ReadingRun run, ReadingAnchor anchor) =>
       _ecosystem?.observeRun(run, anchor, shareActivity: _isOnShelf(run.book));
 
-  void _go(_Page page, {ReadingAnchor? jump}) {
+  void _go(_Page page, {ReadingAnchor? jump, Book? savesBook}) {
     if (_page != page) ScaffoldMessenger.of(context).clearSnackBars();
     if (page == _Page.settings && _page != page) _previous = _page;
     if (page == _Page.cheat && _page != page) _cheatPrevious = _page;
     setState(() {
+      if (page == _Page.saves) {
+        _book =
+            savesBook ??
+            (_page == _Page.book || _page == _Page.saves ? _book : _run.book);
+      }
       _page = page;
       _jump = page == _Page.reader ? jump ?? _positions[_run.id] : null;
       _panels = false;
@@ -400,24 +405,73 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     _persist();
   }
 
-  Future<void> _choose(Choice choice) async {
-    final unfinished = _run.unfinished(choice);
+  Future<bool> _confirmDeparture(ReadingRun run, Choice choice) async {
+    final unfinished = run.unfinished(choice);
     if (unfinished.isNotEmpty) {
-      final depart = await _confirm(
+      return _confirm(
         'Уехать со станции?',
         'После выхода сюда больше не вернуться. Останутся незавершённые дела:\n\n'
             '${unfinished.map((quest) => '• ${quest.title}').join('\n')}',
         'Всё равно уехать',
         cancel: 'Остаться',
       );
-      if (!depart || !mounted) return;
     }
+    return true;
+  }
+
+  Future<void> _choose(Choice choice) async {
+    final source = _run;
+    if (!await _confirmDeparture(source, choice) ||
+        !mounted ||
+        _run.id != source.id ||
+        _run.head.id != source.head.id)
+      return;
     final updated = _withPosition(_run)
-        .choose(choice.id, confirmDeparture: unfinished.isNotEmpty);
+        .choose(choice.id, confirmDeparture: true);
     _updateRun(
       updated,
       jump: ReadingAnchor(eventId: updated.head.id, paragraph: -1, offset: 0),
     );
+  }
+
+  Future<void> _continueFromGraph(_GraphAction action) async {
+    final (visit: visit, choice: choice) = action;
+    if (visit.run.id == _run.id &&
+        visit.event.id == _withPosition(_run).anchor.eventId &&
+        choice == null) {
+      _go(_Page.reader);
+      return;
+    }
+    final active = _run;
+    final atHead =
+        visit.run.id == active.id && visit.event.id == active.head.id;
+    final branch = atHead && choice != null
+        ? _withPosition(active)
+        : visit.run.fork(visit.event.id, 'Ветка ${_runs.length + 1}');
+    if (choice == null) {
+      _addRun(branch);
+      return;
+    }
+    final option = branch.choices
+        .where((item) => item.id == choice.id)
+        .firstOrNull;
+    if (option == null || !branch.isAvailable(option)) return;
+    if (!await _confirmDeparture(branch, option) ||
+        !mounted ||
+        _page != _Page.map)
+      return;
+    try {
+      final next = branch.choose(option.id, confirmDeparture: true);
+      if (atHead) {
+        if (!identical(_run, active)) return;
+        _updateRun(next);
+        _go(_Page.reader);
+      } else {
+        _addRun(next);
+      }
+    } on StateError catch (error) {
+      if (mounted) _message('${error.message}');
+    }
   }
 
   Future<void> _fork(ReadingEvent event) async {
@@ -431,14 +485,15 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       _addRun(_withPosition(_run).fork(event.id, 'Ветка ${_runs.length + 1}'));
   }
 
-  Future<void> _mark() async {
+  Future<void> _mark(ReadingRun source) async {
+    final run = _withPosition(source);
     final name = await showDialog<String>(
       context: context,
       builder: (_) =>
           _NameDialog('Имя закладки', 'Закладка ${_runs.length + 1}'),
     );
     if (name == null || !mounted) return;
-    setState(() => _runs.add(_withPosition(_run).bookmark(name)));
+    setState(() => _runs.add(run.bookmark(name)));
     _persist();
   }
 
@@ -498,12 +553,13 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       _togglePanels();
       return;
     }
-    _go(switch (_page) {
+    final destination = switch (_page) {
       _Page.settings => _previous,
       _Page.cheat => _cheatPrevious,
       _Page.map => _Page.reader,
       _ => _Page.library,
-    });
+    };
+    _go(destination, savesBook: destination == _Page.saves ? _book : null);
   }
 
   Widget _header() => Material(

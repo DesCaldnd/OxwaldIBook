@@ -12,21 +12,47 @@ const _graphCanvas = Color(0xff13192a);
 class _GraphVisit {
   final ReadingRun run;
   final ReadingEvent event;
-  final bool repeated;
+  final _GraphVisit? previous;
+  final _GraphNode node;
+  final followed = <String>{};
 
-  const _GraphVisit(this.run, this.event, {required this.repeated});
+  _GraphVisit(this.run, this.event, this.previous, this.node);
+
+  Iterable<Choice> get available =>
+      run.book.scenes[event.sceneId]!.choices.where(
+        (choice) =>
+            (choice.visibleWhen?.matches(event.state) ?? true) &&
+            (choice.when?.matches(event.state) ?? true),
+      );
+
+  String get route {
+    final source = previous;
+    if (source == null) return run.name;
+    final scene = run.book.scenes[source.event.sceneId]!;
+    final chosen = scene.choices
+        .where((choice) => choice.id == event.choiceId)
+        .firstOrNull;
+    return chosen == null
+        ? '${run.name} · из сцены «${scene.title}»'
+        : '${run.name} · ${scene.title} → ${chosen.label}';
+  }
 }
 
+typedef _GraphEdge = ({_GraphNode from, _GraphNode to});
+typedef _GraphAction = ({_GraphVisit visit, Choice? choice});
+
 class _GraphNode {
-  final _GraphVisit? visit;
-  final children = <_GraphNode>[];
-  _GraphNode? parent;
-  late int depth;
+  final String? sceneId;
+  final Choice? choice;
+  final visits = <_GraphVisit>[];
+  final parents = <_GraphNode>{};
+  final children = <_GraphNode>{};
+  int depth = 0;
   late double column;
 
-  _GraphNode(this.visit);
+  _GraphNode({this.sceneId, this.choice});
 
-  bool get locked => visit == null;
+  bool get locked => sceneId == null && choice == null;
 
   Rect get bounds => Rect.fromLTWH(
     _graphInset + column * _graphColumnStep,
@@ -34,122 +60,195 @@ class _GraphNode {
     _graphCardWidth,
     locked ? _graphLockedHeight : _graphCardHeight,
   );
+
+  void connect(_GraphNode child) {
+    if (identical(this, child)) return;
+    children.add(child);
+    child.parents.add(this);
+  }
+
+  bool reaches(_GraphNode target) {
+    final seen = <_GraphNode>{};
+    final pending = [this];
+    while (pending.isNotEmpty) {
+      final node = pending.removeLast();
+      if (identical(node, target)) return true;
+      if (seen.add(node)) pending.addAll(node.children);
+    }
+    return false;
+  }
 }
 
 class _GraphLayout {
   final Book book;
-  final _GraphNode current;
-  final Set<_GraphNode> currentPath;
+  final _GraphVisit currentVisit;
+  final Set<_GraphEdge> currentPath;
+  final List<_GraphEdge> longConnections;
   final List<List<_GraphNode>> rows;
   final Size size;
 
   const _GraphLayout(
     this.book,
-    this.current,
+    this.currentVisit,
     this.currentPath,
+    this.longConnections,
     this.rows,
     this.size,
   );
 
+  _GraphNode get current => currentVisit.node;
+
   factory _GraphLayout.build(ReadingRun current, List<ReadingRun> runs) {
-    final eventsById = <String, List<_GraphNode>>{};
-    final visits = <_GraphNode>[];
-    final roots = <_GraphNode>[];
-    final scenesSeen = <String>{};
-    late final _GraphNode currentNode;
+    final eventsById = <String, List<_GraphVisit>>{};
+    final scenes = <(String, int), List<_GraphNode>>{};
+    final nodes = <_GraphNode>[];
+    final currentPath = <_GraphEdge>{};
+    late final _GraphVisit currentVisit;
+
     for (final run in [current, ...runs.where((run) => run.id != current.id)]) {
-      _GraphNode? parent;
+      final occurrences = <String, int>{};
+      _GraphVisit? previous;
+      var markPath = run.id == current.id;
       for (final event in run.history) {
+        final parent = previous?.node;
+        final edit = event.kind == EventKind.edit && parent != null;
+        final occurrence = edit
+            ? occurrences[event.sceneId]!
+            : occurrences.update(
+                event.sceneId,
+                (count) => count + 1,
+                ifAbsent: () => 1,
+              );
         final matchingId = eventsById.putIfAbsent(event.id, () => []);
-        // Imported histories can reuse an event ID. The already matched
-        // parent and the event data must agree for the paths to join.
-        final shared = matchingId.where((node) {
-          final known = node.visit!.event;
-          return identical(node.parent, parent) &&
+        final shared = matchingId.where((visit) {
+          final known = visit.event;
+          return identical(visit.previous, previous) &&
               (identical(known, event) ||
                   (known.sceneId == event.sceneId &&
                       known.choiceId == event.choiceId &&
                       known.kind == event.kind &&
                       mapEquals(known.state, event.state)));
         }).firstOrNull;
-        final node =
-            shared ??
-            _GraphNode(
-              _GraphVisit(run, event, repeated: !scenesSeen.add(event.sceneId)),
-            );
-        if (shared == null) {
-          matchingId.add(node);
-          visits.add(node);
-          node.parent = parent;
-          if (parent == null) {
-            roots.add(node);
+
+        final _GraphVisit visit;
+        if (shared != null) {
+          visit = shared;
+        } else {
+          final candidates = scenes.putIfAbsent((
+            event.sceneId,
+            occurrence,
+          ), () => []);
+          // Repeated visits stay distinct. If different tours visit the same
+          // scenes in opposite order, retain a second placement to avoid a cycle.
+          final node = edit
+              ? parent
+              : candidates
+                        .where(
+                          (candidate) =>
+                              parent == null ||
+                              parent.children.contains(candidate) ||
+                              !candidate.reaches(parent),
+                        )
+                        .firstOrNull ??
+                    _GraphNode(sceneId: event.sceneId);
+          if (!edit && !candidates.contains(node)) {
+            candidates.add(node);
+            nodes.add(node);
+          }
+          parent?.connect(node);
+          visit = _GraphVisit(run, event, previous, node);
+          matchingId.add(visit);
+          node.visits.add(visit);
+        }
+        if (event.choiceId case final choice?) previous?.followed.add(choice);
+        if (markPath && parent != null && !identical(parent, visit.node)) {
+          currentPath.add((from: parent, to: visit.node));
+        }
+        if (markPath && event.id == current.anchor.eventId) {
+          currentVisit = visit;
+          markPath = false;
+        }
+        previous = visit;
+      }
+    }
+
+    final options = <_GraphNode>[];
+    for (final node in nodes) {
+      final nextScenes = node.children.map((child) => child.sceneId).toSet();
+      final named = <String, _GraphNode>{};
+      var concealed = false;
+      for (final visit in node.visits) {
+        for (final choice in visit.available) {
+          if (visit.followed.contains(choice.id) ||
+              nextScenes.contains(choice.target))
+            continue;
+          if (visit.followed.isEmpty) {
+            concealed = true;
           } else {
-            parent.children.add(node);
+            named
+                .putIfAbsent(choice.id, () => _GraphNode(choice: choice))
+                .visits
+                .add(visit);
           }
         }
-        if (run.id == current.id && event.id == current.anchor.eventId) {
-          currentNode = node;
-        }
-        parent = node;
       }
-    }
-
-    for (final node in visits) {
-      final event = node.visit!.event;
-      final followed = {
-        for (final child in node.children) child.visit!.event.choiceId,
-      };
-      final hasUnvisitedChoice = current.book.scenes[event.sceneId]!.choices
-          .any(
-            (choice) =>
-                !followed.contains(choice.id) &&
-                (choice.visibleWhen?.matches(event.state) ?? true) &&
-                (choice.when?.matches(event.state) ?? true),
-          );
-      if (hasUnvisitedChoice) {
-        node.children.add(_GraphNode(null)..parent = node);
+      final branches = [...named.values, if (concealed) _GraphNode()];
+      for (final branch in branches) {
+        node.connect(branch);
       }
+      options.addAll(branches);
     }
+    nodes.addAll(options);
 
-    final currentPath = <_GraphNode>{};
-    for (_GraphNode? node = currentNode; node != null; node = node.parent) {
-      currentPath.add(node);
-    }
-
+    final remaining = {for (final node in nodes) node: node.parents.length};
+    final ready = nodes.where((node) => node.parents.isEmpty).toList();
     final rows = <List<_GraphNode>>[];
-    final visitOrder = <_GraphNode>[];
-    final pending = [for (final root in roots.reversed) (root, 0)];
-    var columns = 0;
-    while (pending.isNotEmpty) {
-      final (node, depth) = pending.removeLast();
-      node.depth = depth;
-      if (depth == rows.length) rows.add([]);
-      rows[depth].add(node);
-      visitOrder.add(node);
-      if (node.children.isEmpty) node.column = (columns++).toDouble();
-      pending.addAll(node.children.reversed.map((child) => (child, depth + 1)));
+    for (var index = 0; index < ready.length; index++) {
+      final node = ready[index];
+      while (rows.length <= node.depth) {
+        rows.add([]);
+      }
+      rows[node.depth].add(node);
+      for (final child in node.children) {
+        child.depth = math.max(child.depth, node.depth + 1);
+        final count = remaining[child]! - 1;
+        remaining[child] = count;
+        if (count == 0) ready.add(child);
+      }
     }
-    for (final node in visitOrder.reversed) {
-      if (node.children.isNotEmpty) {
-        node.column =
-            (node.children.first.column + node.children.last.column) / 2;
+    final columns = rows.map((row) => row.length).reduce(math.max);
+    for (final row in rows) {
+      for (var index = 0; index < row.length; index++) {
+        row[index].column = index + (columns - row.length) / 2;
       }
     }
     final size = Size(
       _graphInset * 2 + _graphCardWidth + (columns - 1) * _graphColumnStep,
       _graphInset + _graphCardHeight + (rows.length - 1) * _graphRowStep + 64,
     );
-    return _GraphLayout(current.book, currentNode, currentPath, rows, size);
+    final longConnections = [
+      for (final node in nodes)
+        for (final parent in node.parents)
+          if (node.depth > parent.depth + 1) (from: parent, to: node),
+    ];
+    return _GraphLayout(
+      current.book,
+      currentVisit,
+      currentPath,
+      longConnections,
+      rows,
+      size,
+    );
   }
 
-  String title(_GraphNode node) => node.locked
-      ? 'Не открыто'
-      : book.scenes[node.visit!.event.sceneId]!.title;
+  String title(_GraphNode node) =>
+      node.choice?.label ?? book.scenes[node.sceneId]?.title ?? 'Не открыто';
 
   String status(_GraphNode node) {
     if (node == current) return 'Вы здесь';
-    if (node.visit!.event.kind == EventKind.edit) return 'Правка состояния';
-    if (node.visit!.repeated) return 'Повторное посещение';
+    if (node.choice != null) return 'Выбор доступен';
+    if (node.parents.length > 1) return 'Сходятся пути';
+    if (node.visits.length > 1) return 'Есть варианты';
     return 'Посещено';
   }
 }
@@ -157,7 +256,7 @@ class _GraphLayout {
 class _ReaderGraph extends StatefulWidget {
   final ReadingRun current;
   final List<ReadingRun> runs;
-  final void Function(ReadingRun, ReadingEvent) continueFrom;
+  final void Function(_GraphAction) continueFrom;
 
   const _ReaderGraph({
     super.key,
@@ -242,11 +341,7 @@ class _ReaderGraphState extends State<_ReaderGraph> {
   Future<void> _open(_GraphNode node) async {
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
-    final visit = node.visit;
-    final title = _graph.title(node);
-    final current = node == _graph.current;
-    final status = visit == null ? null : _graph.status(node);
-    final selected = await showGeneralDialog<bool>(
+    final selected = await showGeneralDialog<_GraphAction>(
       context: context,
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
@@ -259,23 +354,27 @@ class _ReaderGraphState extends State<_ReaderGraph> {
             height: landscape ? double.infinity : null,
             child: _GraphSceneSheet(
               landscape: landscape,
-              title: title,
-              status: status,
-              runName: visit?.run.name,
-              activeRunName: widget.current.name,
-              current: current,
+              title: _graph.title(node),
+              status: node.locked ? null : _graph.status(node),
+              visits: node.visits,
+              choice: node.choice,
+              current: _graph.currentVisit,
             ),
           ),
         ),
       ),
     );
-    if (mounted && selected == true && visit != null) {
-      widget.continueFrom(visit.run, visit.event);
-    }
+    if (mounted && selected != null) widget.continueFrom(selected);
   }
 
   Widget _nodes(Rect view) {
-    final connections = <_GraphNode>[];
+    bool visible(_GraphEdge edge) => view.overlaps(
+      Rect.fromPoints(
+        edge.from.bounds.bottomCenter,
+        edge.to.bounds.topCenter,
+      ).inflate(2),
+    );
+    final connections = _graph.longConnections.where(visible).toList();
     final cards = <Widget>[];
     final firstRow = (view.top / _graphRowStep).floor().clamp(
       0,
@@ -287,15 +386,10 @@ class _ReaderGraphState extends State<_ReaderGraph> {
     );
     for (var index = firstRow; index <= lastRow; index++) {
       for (final node in _graph.rows[index]) {
-        final parent = node.parent;
-        if (parent != null &&
-            view.overlaps(
-              Rect.fromPoints(
-                parent.bounds.bottomCenter,
-                node.bounds.topCenter,
-              ).inflate(2),
-            )) {
-          connections.add(node);
+        for (final parent in node.parents) {
+          final edge = (from: parent, to: node);
+          if (node.depth == parent.depth + 1 && visible(edge))
+            connections.add(edge);
         }
         if (!view.overlaps(node.bounds.inflate(2))) continue;
         cards.add(
@@ -591,8 +685,8 @@ class _GraphBackground extends CustomPainter {
 }
 
 class _GraphConnections extends CustomPainter {
-  final List<_GraphNode> connections;
-  final Set<_GraphNode> currentPath;
+  final List<_GraphEdge> connections;
+  final Set<_GraphEdge> currentPath;
 
   const _GraphConnections(this.connections, this.currentPath);
 
@@ -601,17 +695,17 @@ class _GraphConnections extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
-    for (final node in connections) {
-      final from = node.parent!.bounds.bottomCenter;
-      final to = node.bounds.topCenter;
+    for (final edge in connections) {
+      final from = edge.from.bounds.bottomCenter;
+      final to = edge.to.bounds.topCenter;
       final middle = (from.dy + to.dy) / 2;
       final path = Path()
         ..moveTo(from.dx, from.dy)
         ..cubicTo(from.dx, middle, to.dx, middle, to.dx, to.dy);
-      final active = currentPath.contains(node);
+      final active = currentPath.contains(edge);
       paint.color = active ? gold : const Color(0xff8292ca);
       paint.strokeWidth = active ? 2 : 1.5;
-      if (node.locked) {
+      if (edge.to.locked) {
         for (final metric in path.computeMetrics()) {
           for (var start = 0.0; start < metric.length; start += 8) {
             canvas.drawPath(
@@ -636,16 +730,16 @@ class _GraphSceneSheet extends StatefulWidget {
   final bool landscape;
   final String title;
   final String? status;
-  final String? runName;
-  final String activeRunName;
-  final bool current;
+  final List<_GraphVisit> visits;
+  final Choice? choice;
+  final _GraphVisit current;
 
   const _GraphSceneSheet({
     required this.landscape,
     required this.title,
     required this.status,
-    required this.runName,
-    required this.activeRunName,
+    required this.visits,
+    required this.choice,
     required this.current,
   });
 
@@ -654,18 +748,33 @@ class _GraphSceneSheet extends StatefulWidget {
 }
 
 class _GraphSceneSheetState extends State<_GraphSceneSheet> {
-  bool _confirming = false;
+  late _GraphVisit? _visit = widget.visits.contains(widget.current)
+      ? widget.current
+      : widget.visits.firstOrNull;
+  _GraphAction? _pending;
+
+  void _continue(_GraphVisit visit, [Choice? choice]) {
+    final action = (visit: visit, choice: choice);
+    if ((identical(visit, widget.current) && choice == null) ||
+        (choice != null &&
+            visit.run.id == widget.current.run.id &&
+            visit.event.id == widget.current.run.head.id)) {
+      Navigator.pop(context, action);
+    } else {
+      setState(() => _pending = action);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final locked = widget.status == null;
-    final title = _confirming ? 'Продолжить с этой сцены?' : widget.title;
-    final description = locked
-        ? 'Сцена появится на карте, когда вы прочитаете её.'
-        : _confirming
-        ? 'Откроется новое прохождение со сцены «${widget.title}». '
-              '«${widget.activeRunName}» останется в сохранениях.'
-        : 'Прохождение · ${widget.runName}';
+    final visit = _visit;
+    final pending = _pending;
+    final choice = widget.choice;
+    final title = pending == null
+        ? widget.title
+        : pending.choice == null
+        ? 'Продолжить с этой сцены?'
+        : 'Выбрать «${pending.choice!.label}»?';
     return Material(
       color: const Color(0xff20283c),
       borderRadius: widget.landscape
@@ -707,34 +816,90 @@ class _GraphSceneSheetState extends State<_GraphSceneSheet> {
               ],
             ),
             const SizedBox(height: 10),
-            Text(description, style: const TextStyle(color: muted)),
-            if (!locked) ...[
+            if (visit == null)
+              const Text(
+                'Сцена появится на карте, когда вы прочитаете её.',
+                style: TextStyle(color: muted),
+              )
+            else if (pending != null) ...[
+              const Text(
+                'Новое прохождение сохранит состояние выбранного пути. Исходное прохождение останется в сохранениях.',
+                style: TextStyle(color: muted),
+              ),
               const SizedBox(height: 16),
-              if (_confirming)
-                OutlinedButton(
-                  onPressed: () => setState(() => _confirming = false),
-                  child: const Text('Назад'),
-                ),
+              OutlinedButton(
+                onPressed: () => setState(() => _pending = null),
+                child: const Text('Назад'),
+              ),
               FilledButton(
-                onPressed: () {
-                  if (_confirming || widget.current) {
-                    Navigator.pop(context, true);
-                  } else {
-                    setState(() => _confirming = true);
-                  }
-                },
+                onPressed: () => Navigator.pop(context, pending),
+                child: const Text('Создать ветку'),
+              ),
+            ] else ...[
+              if (widget.visits.length > 1) ...[
+                const Text(
+                  'С какого пути продолжить?',
+                  style: TextStyle(color: muted),
+                ),
+                for (final (index, route) in widget.visits.indexed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      identical(route, visit)
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                    ),
+                    title: Text('Путь ${index + 1} · ${route.route}'),
+                    subtitle: _visitState(route),
+                    selected: identical(route, visit),
+                    onTap: () => setState(() => _visit = route),
+                  ),
+                const SizedBox(height: 12),
+              ],
+              FilledButton(
+                onPressed: () => _continue(visit, choice),
                 child: Text(
-                  _confirming
-                      ? 'Создать ветку'
-                      : widget.current
+                  choice != null
+                      ? 'Сделать выбор'
+                      : identical(visit, widget.current)
                       ? 'Вернуться к чтению'
                       : 'Продолжить отсюда',
                 ),
               ),
+              if (widget.visits.length == 1 &&
+                  !identical(visit, widget.current))
+                Text(visit.route, style: const TextStyle(color: muted)),
+              if (choice == null && visit.followed.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Ответы в этой сцене',
+                  style: TextStyle(color: muted),
+                ),
+                for (final available in visit.available)
+                  OutlinedButton(
+                    onPressed: () => _continue(visit, available),
+                    child: Text(available.label),
+                  ),
+              ],
             ],
           ],
         ),
       ),
     );
   }
+}
+
+Widget? _visitState(_GraphVisit visit) {
+  final state = visit.event.state;
+  final indicators = visit.run.book.variables.values.where(
+    (variable) =>
+        variable.type == VariableType.integer &&
+        (variable.when?.matches(state) ?? true),
+  );
+  final details = [
+    if (visit.event.kind == EventKind.edit) 'Правка состояния',
+    for (final variable in indicators)
+      '${variable.label} ${state[variable.id]}',
+  ];
+  return details.isEmpty ? null : Text(details.join(' · '));
 }

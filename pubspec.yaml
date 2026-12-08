@@ -1,7 +1,7 @@
 name: oxwaldibook
 description: Читалка интерактивных книг OxwaldIBook.
 publish_to: none
-version: 1.4.0+7
+version: 1.4.1+8
 
 environment:
   sdk: ^3.13.0

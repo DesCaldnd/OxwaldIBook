@@ -26,6 +26,7 @@ extension _Pages on _ShellState {
       userId: userId,
       email: account.email,
       online: account.isOnline,
+      synchronization: _vaultAccountSettings(),
       loadTotals: () => ReaderPulseHistory(account.channel, () async {
         if (!mounted || account.userId != userId) {
           throw StateError('Account changed');
@@ -263,6 +264,10 @@ extension _Pages on _ShellState {
             child: const Text('Начать сначала'),
           ),
           OutlinedButton(
+            onPressed: () => _go(_Page.saves, savesBook: _book),
+            child: const Text('Сохранения книги'),
+          ),
+          OutlinedButton(
             onPressed: _busy
                 ? null
                 : () {
@@ -387,59 +392,92 @@ extension _Pages on _ShellState {
     key: const ValueKey(_Page.map),
     current: _withPosition(_run),
     runs: _bookRuns(_run.book),
-    continueFrom: (run, event) {
-      if (run.id == _run.id && event.id == _withPosition(_run).anchor.eventId) {
-        _go(_Page.reader);
-      } else {
-        _addRun(run.fork(event.id, 'Ветка ${_runs.length + 1}'));
-      }
-    },
+    continueFrom: _continueFromGraph,
   );
 
-  Widget _savesPage() => _stack([
-    const PageHeading('Сохранения'),
-    const Eyebrow('Прохождения и закладки'),
-    const SizedBox(height: 8),
-    for (final run in _runs) ...[
-      _runTile(run),
-      for (final checkpoint in run.checkpoints)
-        Padding(
-          padding: const EdgeInsets.only(left: 16),
-          child: Tile(
-            checkpoint.name,
-            'Контрольная точка · ${run.name}',
-            icon: Icons.bookmark_border,
-            onTap: () => _addRun(
-              run.openCheckpoint(
-                checkpoint,
-                'Из закладки · ${_runs.length + 1}',
-              ),
-            ),
+  Widget _savesPage() {
+    final book = _book;
+    final runs = _bookRuns(book).reversed.toList();
+    final active = _preferredRun(book);
+    final others = runs.where((run) => !run.isBookmark && run.id != active?.id);
+    final checkpoints = <String, (ReadingRun, Bookmark)>{};
+    for (final run in runs) {
+      for (final checkpoint in run.checkpoints.reversed) {
+        checkpoints.putIfAbsent(checkpoint.id, () => (run, checkpoint));
+      }
+    }
+    return _stack([
+      const PageHeading('Сохранения'),
+      Text(book.title, style: const TextStyle(fontSize: 18)),
+      Text('Редакция ${book.revision}', style: const TextStyle(color: muted)),
+      if (active == null) ...[
+        const SizedBox(height: 14),
+        const Text('У этой книги пока нет прохождений.'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton(
+            onPressed: () => _readShelfBook(book),
+            child: const Text('Начать чтение'),
           ),
         ),
-    ],
-    const SizedBox(height: 14),
-    Wrap(
-      spacing: 10,
-      runSpacing: 8,
-      children: [
-        FilledButton(onPressed: _mark, child: const Text('Создать закладку')),
-        OutlinedButton(
-          onPressed: _busy ? null : _exportSave,
-          child: const Text('Экспорт .oxibooksave'),
-        ),
-        OutlinedButton(
-          onPressed: _busy ? null : _pickImport,
-          child: const Text('Импорт .oxibooksave'),
-        ),
-        OutlinedButton(
-          onPressed: _busy ? null : _exportPack,
-          child: const Text('Экспорт .oxibookpack'),
-        ),
+      ] else ...[
+        _section('Продолжить чтение'),
+        _runTile(active),
       ],
-    ),
-    if (widget.account != null) _readerVaultPanel(),
-  ]);
+      if (others.isNotEmpty) ...[
+        _section('Другие прохождения'),
+        for (final run in others) _runTile(run),
+      ],
+      _section('Закладки'),
+      if (active != null)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: () => _mark(active),
+            icon: const Icon(Icons.bookmark_add_outlined),
+            label: const Text('Создать закладку'),
+          ),
+        ),
+      for (final run in runs.where((run) => run.isBookmark)) _runTile(run),
+      for (final (run, checkpoint) in checkpoints.values)
+        Tile(
+          checkpoint.name,
+          '${book.scenes[run.events[checkpoint.eventId]!.sceneId]!.title} · ${run.name}',
+          icon: Icons.bookmark_border,
+          onTap: () => _addRun(
+            run.openCheckpoint(checkpoint, 'Из закладки · ${_runs.length + 1}'),
+          ),
+        ),
+      if (runs.every((run) => !run.isBookmark) && checkpoints.isEmpty)
+        const Text('Закладок пока нет.', style: TextStyle(color: muted)),
+      if (widget.account != null) _readingNotes(book, active),
+      _section('Файлы сохранений'),
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          if (active != null)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _exportSave(active),
+              child: const Text('Экспорт .oxibooksave'),
+            ),
+          OutlinedButton(
+            onPressed: _busy ? null : _pickImport,
+            child: const Text('Импорт .oxibooksave'),
+          ),
+          if (runs.isNotEmpty)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _exportPack(book, active),
+              child: const Text('Экспорт .oxibookpack'),
+            ),
+        ],
+      ),
+      if (widget.account != null) ...[
+        const SizedBox(height: 12),
+        Text(_vaultSummary, style: const TextStyle(color: muted)),
+      ],
+    ]);
+  }
 }
 
 class _Cover extends StatelessWidget {
