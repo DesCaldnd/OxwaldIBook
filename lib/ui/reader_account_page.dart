@@ -11,6 +11,7 @@ class ReaderAccountPage extends StatefulWidget {
     required this.online,
     required this.loadTotals,
     required this.signOut,
+    this.synchronization,
   });
 
   final String userId;
@@ -18,6 +19,7 @@ class ReaderAccountPage extends StatefulWidget {
   final bool online;
   final Future<ReaderPulseTotals> Function() loadTotals;
   final Future<void> Function() signOut;
+  final Widget? synchronization;
 
   @override
   State<ReaderAccountPage> createState() => _ReaderAccountPageState();
@@ -136,6 +138,7 @@ class _ReaderAccountPageState extends State<ReaderAccountPage> {
         widget.online ? 'OxwaldPass · в сети' : 'OxwaldPass · без сети',
         icon: Icons.account_circle_outlined,
       ),
+      if (widget.synchronization case final panel?) panel,
       const SizedBox(height: 24),
       const Text(
         'Статистика Pulse',

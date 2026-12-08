@@ -71,10 +71,11 @@ extension _EcosystemReading on _ShellState {
       _scheduleReaderVault();
     } catch (_) {
       if (mounted && account.userId == user) {
-        _refresh(
-          () => _vaultUi.status =
-              'Не удалось прочитать данные синхронизации на устройстве',
-        );
+        _refresh(() {
+          _vaultUi.loading = false;
+          _vaultUi.status =
+              'Не удалось прочитать данные синхронизации на устройстве';
+        });
       }
     }
   }
@@ -197,8 +198,8 @@ extension _EcosystemReading on _ShellState {
           }
           _positions[id] = incoming.anchor;
           if (_run.id == id) {
+            if (bookKey(_book) == bookKey(_run.book)) _book = incoming.book;
             _run = incoming;
-            _book = incoming.book;
           }
         }
         for (final entry in result.notes.entries) {
@@ -348,8 +349,12 @@ extension _EcosystemReading on _ShellState {
     builder: (_) => _ReaderTextDialog(title, initial, limit, obscure),
   );
 
-  Future<void> _editReadingNote([ReaderNote? previous]) async {
-    final run = _withPosition(_run);
+  Future<void> _editReadingNote(
+    ReadingRun? source, [
+    ReaderNote? previous,
+  ]) async {
+    final run = source == null ? null : _withPosition(source);
+    if (run == null && previous == null) return;
     final text = await _readingTextDialog(
       previous == null ? 'Новая заметка' : 'Изменить заметку',
       initial: previous?.text ?? '',
@@ -357,7 +362,7 @@ extension _EcosystemReading on _ShellState {
     );
     if (text != null && mounted) {
       await _saveReadingNote(
-        previous?.modify(text) ?? ReaderNote.create(run, text),
+        previous?.modify(text) ?? ReaderNote.create(run!, text),
       );
     }
   }
@@ -404,12 +409,31 @@ extension _EcosystemReading on _ShellState {
     _message('Чтобы перейти к заметке, откройте нужную редакцию книги');
   }
 
-  Widget _readerVaultPanel() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+  String get _vaultSummary {
+    if (_vaultUi.loading) return 'Проверяем настройки синхронизации';
+    if (_vaultUi.key == null) {
+      final status =
+          _vaultUi.status ?? 'Сохранения доступны на этом устройстве.';
+      return '$status Настройка синхронизации находится в «Аккаунте».';
+    }
+    if (widget.account?.isOnline != true) {
+      return 'Сохранено на устройстве. Синхронизация продолжится при подключении к сети.';
+    }
+    return _vaultUi.status ?? 'Сохранения синхронизируются автоматически';
+  }
+
+  Widget _vaultAccountSettings() => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: const Text('Синхронизация сохранений'),
+    subtitle: Text(_vaultSummary),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const SizedBox(height: 20),
-      const Eyebrow('Синхронизация'),
-      if (_vaultUi.status case final status?) Text(status),
+      const Text(
+        'После настройки сохранения и заметки синхронизируются автоматически. '
+        'Ключ восстановления нужен, чтобы открыть зашифрованные данные на другом устройстве.',
+        style: TextStyle(color: muted),
+      ),
+      const SizedBox(height: 8),
       if (!_vaultUi.loading)
         Wrap(
           spacing: 10,
@@ -420,32 +444,39 @@ extension _EcosystemReading on _ShellState {
                 onPressed: _vaultUi.configuring
                     ? null
                     : () => _configureVault(generate: true),
-                child: const Text('Создать ключ'),
+                child: const Text('Подключить впервые'),
               ),
             OutlinedButton(
               onPressed: _vaultUi.configuring ? null : _enterVaultKey,
-              child: const Text('Ввести ключ'),
+              child: const Text('Ввести ключ восстановления'),
             ),
             if (_vaultUi.key case final key?)
               OutlinedButton(
                 onPressed: () => _showRecoveryKey(key),
-                child: const Text('Показать ключ'),
+                child: const Text('Показать ключ восстановления'),
               ),
           ],
         ),
-      if (!_vaultUi.loading) ...[
-        const SizedBox(height: 20),
-        const Eyebrow('Заметки'),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton(
-            onPressed: _editReadingNote,
-            child: const Text('Добавить заметку'),
+    ],
+  );
+
+  Widget _readingNotes(Book book, ReadingRun? run) {
+    if (_vaultUi.loading) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _section('Заметки'),
+        if (run != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: () => _editReadingNote(run),
+              child: const Text('Добавить заметку'),
+            ),
           ),
-        ),
         for (final note in _vaultUi.notes.values)
           if (note.text != null &&
-              (note.bookId, note.revision) == bookKey(_run.book))
+              (note.bookId, note.revision) == bookKey(book))
             Row(
               children: [
                 Expanded(
@@ -457,7 +488,7 @@ extension _EcosystemReading on _ShellState {
                 IconButton(
                   tooltip: 'Изменить заметку',
                   icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => _editReadingNote(note),
+                  onPressed: () => _editReadingNote(run, note),
                 ),
                 IconButton(
                   tooltip: 'Удалить заметку',
@@ -472,8 +503,8 @@ extension _EcosystemReading on _ShellState {
               ],
             ),
       ],
-    ],
-  );
+    );
+  }
 }
 
 class _ReaderTextDialog extends StatefulWidget {

@@ -200,7 +200,7 @@ extension _ExternalOpen on _ShellState {
         _book = book ?? bound.book;
       });
       _persist();
-      _go(runs.isEmpty ? _Page.book : _Page.saves);
+      _go(runs.isEmpty ? _Page.book : _Page.saves, savesBook: _book);
       return true;
     } on Exception {
       if (mounted) _message('Не удалось открыть файл книги');

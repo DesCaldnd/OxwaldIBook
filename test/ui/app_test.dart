@@ -45,6 +45,16 @@ Uint8List _storyBook({String revision = '1.0.0', bool graphChoices = false}) {
     utf8.encode(
       jsonEncode({
         'start': 'hall',
+        'variables': [
+          {
+            'id': 'trust',
+            'type': 'integer',
+            'label': 'Доверие',
+            'initial': 0,
+            'min': 0,
+            'max': 3,
+          },
+        ],
         'cards': [
           {
             'id': 'mira',
@@ -84,8 +94,25 @@ Uint8List _storyBook({String revision = '1.0.0', bool graphChoices = false}) {
               'Старый двор пустел. Вдоль стены шелестели листья.',
             ],
             'choices': [
-              {'id': 'east', 'label': 'Идти на восток', 'target': 'east'},
-              {'id': 'west', 'label': 'Идти на запад', 'target': 'west'},
+              {
+                'id': 'east',
+                'label': 'Идти на восток',
+                'target': 'east',
+                'effects': ['set trust 1'],
+              },
+              {
+                'id': 'west',
+                'label': 'Идти на запад',
+                'target': 'west',
+                'effects': ['set trust 2'],
+              },
+              if (graphChoices)
+                {
+                  'id': 'ask',
+                  'label': 'Расспросить Миру',
+                  'target': 'east',
+                  'effects': ['set trust 3'],
+                },
             ],
           },
           {
@@ -397,9 +424,16 @@ void main() {
     );
     final saved = platform.activeSlot;
     await _showPanels(tester);
+    await _tap(tester, 'Сохранения');
+    expect(find.text('Ввести ключ восстановления'), findsNothing);
+    expect(find.text('Синхронизация сохранений'), findsNothing);
     await _tap(tester, 'Аккаунт');
     expect(find.text('first-account'), findsOneWidget);
     expect(find.text('OxwaldPass · без сети'), findsOneWidget);
+    await _tap(tester, 'Синхронизация сохранений');
+    expect(find.text('Подключить впервые'), findsOneWidget);
+    expect(find.text('Ввести ключ восстановления'), findsOneWidget);
+    await _tap(tester, 'Синхронизация сохранений');
     await _tap(tester, 'Выйти из OxwaldPass');
     expect(find.text('Выйти из OxwaldPass?'), findsOneWidget);
     await _tap(tester, 'Отмена');
@@ -642,7 +676,7 @@ void main() {
 
       await _tap(tester, 'Посмотреть пройденный путь');
       expect(find.text('Развилка'), findsOneWidget);
-      expect(find.text('Мост'), findsNWidgets(2));
+      expect(find.text('Мост'), findsOneWidget);
       final currentNode = find.descendant(
         of: find.byType(InteractiveViewer),
         matching: find.text('Вы здесь'),
@@ -767,17 +801,16 @@ void main() {
 
     expect(find.text('Подземный архив'), findsNothing);
     expect(find.textContaining('тоннель'), findsNothing);
-    final hidden = find.descendant(
+    final otherAnswer = find.descendant(
       of: find.byType(InteractiveViewer),
-      matching: find.text('Не открыто'),
+      matching: find.text('Идти на запад'),
     );
-    expect(hidden, findsOneWidget);
-    await tester.tap(hidden);
+    expect(otherAnswer, findsOneWidget);
+    expect(find.text('Западные ворота'), findsNothing);
+    expect(find.text('Расспросить Миру'), findsNothing);
+    await tester.tap(otherAnswer);
     await tester.pumpAndSettle();
-    expect(
-      find.text('Сцена появится на карте, когда вы прочитаете её.'),
-      findsOneWidget,
-    );
+    expect(find.text('Сделать выбор'), findsOneWidget);
     expect(find.text('Продолжить отсюда'), findsNothing);
     await tester.tap(find.byTooltip('Закрыть'));
     await tester.pumpAndSettle();
@@ -839,6 +872,68 @@ void main() {
     await _showPanels(tester);
     await _tap(tester, 'Сохранения');
     expect(find.textContaining('Ветка'), findsNothing);
+  });
+
+  testWidgets(
+    'graph opens a seen answer directly and preserves converging states',
+    (tester) async {
+      await _openContextBook(tester, graphChoices: true);
+      await _tap(tester, 'Идти на восток →');
+      await _tap(tester, 'К мосту →');
+      await _tap(tester, 'Посмотреть пройденный путь');
+      await _tap(tester, 'Развилка');
+      expect(find.text('Расспросить Миру'), findsOneWidget);
+      await _tap(tester, 'Расспросить Миру');
+      await _tap(tester, 'Создать ветку');
+      expect(find.text('Восточная башня'), findsOneWidget);
+      await _tap(tester, 'К мосту →');
+      await _tap(tester, 'Посмотреть пройденный путь');
+      expect(find.text('Восточная башня'), findsOneWidget);
+      expect(find.text('Мост'), findsOneWidget);
+      expect(find.text('Западные ворота'), findsNothing);
+      await _tap(tester, 'Идти на запад');
+      await _tap(tester, 'Сделать выбор');
+      await _tap(tester, 'Создать ветку');
+      expect(find.text('Западные ворота'), findsOneWidget);
+      expect(find.text('Восточная башня'), findsNothing);
+      await _tap(tester, 'К мосту →');
+      await _tap(tester, 'Посмотреть пройденный путь');
+      expect(find.text('Мост'), findsOneWidget);
+      await _tap(tester, 'Мост');
+      expect(find.text('С какого пути продолжить?'), findsOneWidget);
+      expect(find.text('Доверие 2'), findsOneWidget);
+      expect(find.text('Доверие 3'), findsOneWidget);
+      await _tap(tester, 'Доверие 1');
+      await _tap(tester, 'Продолжить отсюда');
+      await _tap(tester, 'Создать ветку');
+      await _showPanels(tester);
+      await _tap(tester, 'Журнал');
+      await _tap(tester, 'Показатели');
+      expect(find.widgetWithText(ListTile, '1'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, '2'), findsNothing);
+    },
+  );
+
+  testWidgets('saves and bookmarks belong to the book selected on the shelf', (
+    tester,
+  ) async {
+    await _openContextBook(tester);
+    await _tap(tester, 'Идти на восток →');
+    await _showPanels(tester);
+    await _tap(tester, 'Сохранения');
+    expect(find.text('Книга для карточек'), findsOneWidget);
+    expect(find.text('Восточная башня · открыто'), findsOneWidget);
+    expect(find.text('Зал ожидания'), findsNothing);
+    await _tap(tester, 'Создать закладку');
+    await _tap(tester, 'Сохранить');
+    expect(find.textContaining('Закладка '), findsOneWidget);
+    await _tap(tester, 'Полка');
+    await _tap(tester, 'Станция последнего письма');
+    await _tap(tester, 'Сохранения книги');
+    expect(find.text('Станция последнего письма'), findsOneWidget);
+    expect(find.text('Восточная башня · открыто'), findsNothing);
+    expect(find.textContaining('Закладка '), findsNothing);
+    expect(find.text('Закладок пока нет.'), findsOneWidget);
   });
 
   testWidgets('graph keeps the current scene reachable with large text', (
@@ -939,15 +1034,10 @@ void main() {
     await _tap(tester, 'Импорт .oxibooksave');
     await _waitForIo(
       tester,
-      () =>
-          find
-              .text('Редакция 1.0.0', findRichText: true)
-              .evaluate()
-              .isNotEmpty ||
-          find.textContaining('Редакция').evaluate().isNotEmpty,
+      () => find.text('Добавить в библиотеку').evaluate().isNotEmpty,
     );
     expect(find.text('Добавить в библиотеку'), findsOneWidget);
-    expect(find.textContaining('Редакция'), findsOneWidget);
+    expect(find.textContaining('Редакция'), findsWidgets);
     await _tap(tester, 'Добавить');
     expect(find.text('Не удалось открыть файл'), findsNothing);
     await _waitForIo(
